@@ -1,4 +1,4 @@
-# 整套系统模拟 + 商品问答管理器 + 测试样例（v2.2.0）验证记录
+# 整套系统模拟 + 商品问答管理器 + 测试样例（v2.3.0）验证记录
 
 日期：2026-12-20
 
@@ -35,6 +35,12 @@
    - 严格意图过滤覆盖管线/bot/runner/arbiter：不会拿同商品不同意图的问答硬答；
    - 真实客户链路只加载 `origin=real & loaded=1 & approved`。
 
+   **独立窗口（v2.3.0）**：商品问答管理与模拟会话不再嵌入问答页标签；通过主窗口侧边栏
+   「🧪 模拟会话」或问答页右上角按钮打开独立的非模态窗口 `StudioWindow`
+   （`gui/pages/studio_window.py`）。关闭仅隐藏，再次打开复用并刷新；问答页恢复
+   「分类语料库 / 知识库 / 标准问答（旧）」3 个标签。窗口标题为
+   `pddbot — 商品问答管理 · 模拟会话（整套系统沙箱）`。
+
 4. **数据与迁移**
    - `product_profile` / `corpus_entry` 的 `data_origin`、`loaded` 旧库自动迁移；
    - 语料包 JSON/JSONL/CSV 导入导出保留两字段。
@@ -45,9 +51,9 @@
 |---|---|
 | `python -m unittest discover -s tests\knowledge -t .` | 104/104 OK |
 | `python -m unittest discover -s tests\workflow -t .` | 50/50 OK |
-| `tests\ui\test_knowledge_page.py`（offscreen） | 137/137 PASS |
+| `tests\ui\test_knowledge_page.py`（offscreen） | 140/140 PASS |
 | `python -m unittest tests.ui.test_test_studio` | 2/2 OK |
-| `tests\ui\test_theme.py`（native） | 43/43 PASS；对比度 264/264 |
+| `tests\ui\test_theme.py`（native） | 43/43 PASS；对比度 265/265 |
 | `tests\runtime\test_targets.py` | 13/13 PASS |
 | `python -m unittest tests.runtime.test_hidden_subprocess` | 4/4 OK |
 
@@ -55,12 +61,13 @@
 真实标签来源限制/语料包往返、任务工单+飞书+回执+动作日志由模拟沙箱真实产出且主库不被写入、
 UI 商品快照详情/改标真实被拒绝/跨商品工单与飞书展示。
 
-## EXE（v2.2.0）
+## EXE（v2.3.0）
 
-- `dist\pddbot.exe`：`101,322,964` bytes（96.63 MB）
-- sha256：`fad4154cd09caceb45e1f34a5d618585b27e3aa3a7d7026adfb099ad00d6ab32`
-- 构建时间：2026-12-20 13:34:15；PyInstaller 6.22.3 / Python 3.11.18；onefile + windowed
-- 归档确认：`knowledge.simulator`、`knowledge.sample_data`、`knowledge.handoff`、`gui.pages.test_studio`
+- `dist\pddbot.exe`：`101,326,614` bytes（96.63 MB）
+- sha256：`77c261d758da29179653a8f24bdf226c07233f5bd196ee762bdfc2f652fbd827`
+- 构建时间：2026-12-20 13:52:05；PyInstaller 6.22.3 / Python 3.11.18；onefile + windowed
+- 归档确认：`knowledge.simulator`、`knowledge.sample_data`、`knowledge.handoff`、`gui.pages.test_studio`、
+  `gui.pages.studio_window`
 - 启动验证：主窗口正常，控制台/任务列表黑框 0；运行后无 Traceback/ERROR
 - 当前 `dist\db\pddbot.db` 与 `db\pddbot.db` 已重置为新的 4 个测试商品（模拟平台快照）、
   17 条自然口径测试问答、4 组示例聊天（`test_samples/test_chats.jsonl`）

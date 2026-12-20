@@ -50,6 +50,7 @@ NAV_ITEMS = [
 # 知识库入口：作为左侧栏底部独立按钮（不改变上面 10 个导航项及既有索引/文本匹配），
 # 点击后切到「问答」页内嵌的「知识库 · 归档 / 生成 / 审核」标签页。
 NAV_LABEL_KNOWLEDGE = "🗂  知识库"
+NAV_LABEL_STUDIO = "🧪  模拟会话"
 
 
 class MainWindow(QMainWindow):
@@ -116,6 +117,13 @@ class MainWindow(QMainWindow):
         )
         self.btn_knowledge.clicked.connect(self.open_knowledge_page)
         side_lay.addWidget(self.btn_knowledge)
+        self.btn_studio = QPushButton(NAV_LABEL_STUDIO)
+        self.btn_studio.setObjectName("studioWindowButton")
+        self.btn_studio.setToolTip(
+            "独立窗口：商品问答管理 + 整套系统模拟会话（工单 / 飞书通知 / 回执 / 动作日志；不真实发送、主库零写入）"
+        )
+        self.btn_studio.clicked.connect(self.open_studio_window)
+        side_lay.addWidget(self.btn_studio)
         layout.addWidget(sidebar)
         layout.addWidget(self.stack, 1)
         self.setCentralWidget(body)
@@ -149,6 +157,22 @@ class MainWindow(QMainWindow):
                 break
         if hasattr(self._qa_page, "show_knowledge_tab"):
             self._qa_page.show_knowledge_tab()
+
+    def open_studio_window(self) -> None:
+        """打开（或复用）独立的商品问答管理 / 模拟会话窗口。"""
+        win = getattr(self, "_studio_window", None)
+        if win is None:
+            from gui.pages.studio_window import StudioWindow
+
+            win = StudioWindow(self, self)
+            self._studio_window = win
+        try:
+            win.panel.refresh_all()
+        except Exception:
+            pass
+        win.show()
+        win.raise_()
+        win.activateWindow()
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt 事件名
         # 等待知识库后台线程（探测/生成/仲裁）退出，避免 QThread 在运行中被销毁

@@ -27,16 +27,19 @@ class StudioPageTest(unittest.TestCase):
         self._old_data_dir = config_mod.DATA_DIR
         store_mod._default = self.store
         config_mod.DATA_DIR = Path(self._tmp.name)
-        from gui.pages.test_studio import KnowledgeStudioPage
+        from gui.pages.studio_window import StudioWindow
 
-        self.page = KnowledgeStudioPage(None)
+        self.window = StudioWindow(None)
+        self.page = self.window.panel
+        self.assertTrue(self.window.isWindow())
+        self.assertIn("模拟会话", self.window.windowTitle())
 
     def tearDown(self):
         from core import store as store_mod
         from core import config as config_mod
 
         try:
-            self.page.close()
+            self.window.close()
         except Exception:
             pass
         store_mod._default = self._old_default

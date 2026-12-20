@@ -58,7 +58,6 @@ from gui.pages.knowledge import (
     select_by_id,
     status_cn,
 )
-from gui.pages.test_studio import KnowledgeStudioPage
 from gui.theme import (
     enforce_button_heights,
     hint_label,
@@ -532,10 +531,32 @@ class QaPage(QWidget):
         self.knowledge_page = KnowledgePage(self.main_window)
         self.tabs.addTab(self.knowledge_page, "知识库 · 归档 / 生成 / 审核")
         self.tabs.addTab(self._build_legacy_tab(), "标准问答（旧）")
-        self.studio_page = KnowledgeStudioPage(self.main_window)
-        self.tabs.addTab(self.studio_page, "商品问答管理 · 模拟会话")
+        self.btn_open_studio = QPushButton("🧪 打开商品问答管理 / 模拟会话窗口")
+        self.btn_open_studio.setToolTip(
+            "在独立窗口中打开商品/问答管理器 + 整套系统模拟会话（含工单、飞书通知、回执与动作日志）"
+        )
+        set_variant(self.btn_open_studio, "primary")
+        self.btn_open_studio.clicked.connect(self.open_studio_window)
+        self.tabs.setCornerWidget(self.btn_open_studio, Qt.Corner.TopRightCorner)
         self.tabs.currentChanged.connect(self._on_tab_changed)
         layout.addWidget(self.tabs, 1)
+
+    def open_studio_window(self) -> None:
+        """打开独立的商品问答管理 / 模拟会话窗口。"""
+        mw = self.main_window
+        if mw is not None and hasattr(mw, "open_studio_window"):
+            mw.open_studio_window()
+            return
+        win = getattr(self, "_studio_window", None)
+        if win is None:
+            from gui.pages.studio_window import StudioWindow
+
+            win = StudioWindow(None, self)
+            self._studio_window = win
+        win.panel.refresh_all()
+        win.show()
+        win.raise_()
+        win.activateWindow()
 
     # ---------- 分类语料库标签页 ----------
     def _build_corpus_tab(self) -> QWidget:
@@ -726,8 +747,6 @@ class QaPage(QWidget):
         w = self.tabs.widget(index)
         if w is self.knowledge_page:
             self.knowledge_page.on_shown()
-        elif w is self.studio_page:
-            self.studio_page.refresh_all()
         elif w is getattr(self, "_legacy_tab_widget", None):
             self._refresh_legacy()
         elif index == 2:

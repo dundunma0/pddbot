@@ -217,11 +217,27 @@ def main() -> int:
     )
     check(hasattr(win, "btn_knowledge") and win.btn_knowledge.text().endswith("知识库"),
           "左侧栏底部独立「知识库」入口按钮存在", win.btn_knowledge.text() if hasattr(win, "btn_knowledge") else "缺失")
+    check(hasattr(win, "btn_studio") and "模拟会话" in win.btn_studio.text(),
+          "左侧栏独立「模拟会话」窗口入口按钮存在", win.btn_studio.text() if hasattr(win, "btn_studio") else "缺失")
     check(win.knowledge_page is kp and isinstance(kp, KnowledgePage), "主窗口持有知识库工作台（问答页内嵌）")
-    check(qa_page.tabs.count() == 4, "问答页 4 个标签：分类语料库 / 知识库 / 标准问答（旧）/ 商品问答管理·模拟会话",
+    check(qa_page.tabs.count() == 3, "问答页 3 个标签：分类语料库 / 知识库 / 标准问答（旧）；模拟会话已移出为独立窗口",
           " / ".join(qa_page.tabs.tabText(i) for i in range(qa_page.tabs.count())))
+    check(hasattr(qa_page, "btn_open_studio") and qa_page.tabs.cornerWidget(Qt.Corner.TopRightCorner) is qa_page.btn_open_studio,
+          "问答页右上角独立窗口入口按钮存在", qa_page.btn_open_studio.text() if hasattr(qa_page, "btn_open_studio") else "缺失")
     check(hasattr(qa_page, "cb_filter") and hasattr(qa_page, "legacy_cb_filter"),
           "QaPage.cb_filter（类别筛选，主题测试下拉打开态用）与旧筛选 legacy_cb_filter 均存在")
+
+    win.open_studio_window()
+    QTest.qWait(180)
+    studio_win = getattr(win, "_studio_window", None)
+    check(
+        studio_win is not None and studio_win.isVisible()
+        and studio_win is not win and "模拟会话" in studio_win.windowTitle(),
+        "模拟会话在独立窗口打开（不在问答页标签内）",
+        studio_win.windowTitle() if studio_win is not None else "未创建",
+    )
+    if studio_win is not None:
+        studio_win.hide()
 
     win.open_settings_page()
     QTest.qWait(100)
