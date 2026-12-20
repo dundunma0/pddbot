@@ -1,0 +1,9 @@
+# 仅 EXE 构建期依赖（运行期依赖见 requirements.txt / requirements-build 仅用于打包机）。
+# 安装（项目根目录，uv 在 PATH 或用绝对路径）：
+#   $env:Path="C:\Users\myy24\AppData\Roaming\Python\Python312\Scripts;$env:Path"
+#   uv pip install --python .venv\Scripts\python.exe -r requirements-build.txt
+#
+# 说明：PyInstaller 会自动带上 altgraph / pefile / pywin32-ctypes / setuptools；
+#       pyinstaller-hooks-contrib 提供 PySide6 等第三方 hooks。
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.11
