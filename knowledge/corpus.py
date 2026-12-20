@@ -27,6 +27,8 @@ from typing import Any, Iterable
 from core import store as store_mod
 from core.store import (
     normalize_category_key,
+    normalize_data_origin,
+    normalize_loaded,
     normalize_review_status,
     _to_key_list,
     _to_json_dict,
@@ -161,10 +163,15 @@ def detect_product_context(
     order: dict[str, Any] | None = None,
     store: Any = None,
     include_pending: bool = False,
+    origin: str | None = None,
+    loaded_only: bool = False,
+    bound_product_key: str = "",
 ) -> dict[str, Any]:
     """基于已审核商品类别/商品档案 + 订单 + 客户文本做确定性商品上下文识别。
 
-    优先级：客户当前文本命中的商品 > 订单/传入 goods_id/sku_id > 订单商品名文本。
+    优先级：显式绑定商品 / 订单 goods_id / sku_id > 订单商品名 > 客户文本。
+    订单/通话已绑定商品时，客户文本提到其它商品不会被用来换品回答，而是标记
+    ``cross_product=True`` 并拒绝召回任何商品/全店专属语料（需澄清或转人工）。
     文本同时明显命中多个商品（歧义）时，返回 ambiguous=True 且不给出 category/product，
     以避免把 A 商品语料套给 B 商品。``include_pending`` 仅供草稿生成聚类使用，
     运行时检索必须为 False（只用 approved）。
@@ -173,7 +180,11 @@ def detect_product_context(
     profiles: list[dict[str, Any]] = []
     categories: list[dict[str, Any]] = []
     for st in (("approved", "pending") if include_pending else ("approved",)):
-        profiles.extend(s.list_product_profiles(status=st))
+        profiles.extend(
+            s.list_product_profiles(
+                status=st, loaded_only=loaded_only, origin=origin,
+            )
+        )
         categories.extend(s.list_product_categories(status=st))
     cat_by_key = {str(c.get("category_key") or ""): c for c in categories}
 
@@ -187,8 +198,9 @@ def detect_product_context(
     for p in profiles:
         ck = normalize_category_key(p.get("category_key"))
         pk = str(p.get("product_key") or "").strip()
-        cat = cat_by_key.get(ck)
-        score, basis = _score_profile_text(text_l, p, cat)
+        # 商品级候选只看商品自身标题/别名/关键词/商品键；共享的类别词只用于步骤 4 的
+        # 类别级兜底，避免同类别多个商品因为“都含花椒”被误判为歧义候选。
+        score, basis = _score_profile_text(text_l, p, None)
         if score <= 0:
             continue
         raw_cands.append({
@@ -215,7 +227,96 @@ def detect_product_context(
         "basis": [],
         "reason": "",
         "candidates": candidates[:5],
+        "bound_product_key": str(bound_product_key or ""),
     }
+
+    # 0) 显式绑定 / 订单 goods_id / sku_id 是最高优先级：绑定商品 A 时绝不被文本切到 B。
+    binding_key = str(bound_product_key or gid or sid or "").strip()
+    if binding_key:
+        bound_profile = next(
+            (p for p in profiles if str(p.get("product_key") or "").strip() == binding_key),
+            None,
+        )
+        if bound_profile is None:
+            return {
+                **base,
+                "bound_product_key": binding_key,
+                "unknown": True,
+                "source": "bound_product_unavailable",
+                "reason": (
+                    f"当前绑定商品 {binding_key} 未通过审核、未加载或不在 {origin or '任意'} 来源中；"
+                    "不跨商品回退到其它商品语料"
+                ),
+            }
+        bound_ck = normalize_category_key(bound_profile.get("category_key"))
+        bound_pk = str(bound_profile.get("product_key") or "").strip()
+        # 注意：类别名/别名（如「花椒」）会出现在同类别所有商品上，不能作为换品依据。
+        # 这里只比较商品自身的标题/别名/关键词/商品键，避免同类别正常问法被误判。
+        bound_score, bound_basis = _score_profile_text(text_l, bound_profile, None)
+        competitors: list[dict[str, Any]] = []
+        for c in candidates:
+            cpk = str(c.get("product_key") or "")
+            if cpk == bound_pk:
+                continue
+            cp = next((p for p in profiles if str(p.get("product_key") or "") == cpk), None)
+            if cp is None:
+                continue
+            cscore, cbasis = _score_profile_text(text_l, cp, None)
+            if cscore >= 3.0:
+                competitors.append({
+                    **c, "score": round(float(cscore), 2), "basis": cbasis,
+                })
+        competitors.sort(key=lambda c: (-float(c.get("score") or 0.0), str(c.get("product_key") or "")))
+        top_other = competitors[0] if competitors else None
+        cross = bool(
+            top_other
+            and float(top_other.get("score") or 0.0) >= 3.0
+            and (
+                bound_score <= 0.0
+                or float(top_other.get("score") or 0.0) > float(bound_score) + 2.0
+            )
+        )
+        bind_source = "bound_product_key" if str(bound_product_key or "").strip() else (
+            "goods_id" if gid and gid == binding_key else "sku_id"
+        )
+        if cross:
+            return {
+                **base,
+                "identified": True,
+                "unknown": False,
+                "ambiguous": True,
+                "cross_product": True,
+                "category_key": bound_ck,
+                "category": bound_ck,
+                "product_key": bound_pk,
+                "confidence": 0.99,
+                "source": f"{bind_source}_conflict",
+                "basis": ["bound_product", "text_other_product"],
+                "bound_product_key": bound_pk,
+                "cross_product_candidates": [top_other],
+                "reason": (
+                    f"当前会话绑定商品 {bound_pk}，但文本明显提到其它商品 "
+                    f"{top_other.get('product_key')}；已拒绝跨商品召回，需澄清或转人工"
+                ),
+            }
+        return {
+            **base,
+            "identified": True,
+            "unknown": False,
+            "category_key": bound_ck,
+            "category": bound_ck,
+            "product_key": bound_pk,
+            "confidence": 0.95 if bind_source == "bound_product_key" else 0.92,
+            "source": bind_source,
+            "basis": ["bound_product"],
+            "bound_product_key": bound_pk,
+            "bound_text_score": round(float(bound_score), 2),
+            "bound_text_basis": bound_basis,
+            "reason": (
+                f"当前会话绑定已加载商品 {bound_pk}（{bound_profile.get('title') or ''}）；"
+                "商品专属检索仅在此商品内进行"
+            ),
+        }
 
     # 1) 文本命中
     if candidates and candidates[0]["score"] >= 3.0:
@@ -284,8 +385,7 @@ def detect_product_context(
         for p in profiles:
             ck = normalize_category_key(p.get("category_key"))
             pk = str(p.get("product_key") or "").strip()
-            cat = cat_by_key.get(ck)
-            score, basis = _score_profile_text(gn, p, cat)
+            score, basis = _score_profile_text(gn, p, None)
             if score > 0:
                 name_cands.append({
                     "category_key": ck, "product_key": pk,
@@ -550,11 +650,15 @@ def retrieve_corpus(
     max_chars: int = 1800,
     detection: dict[str, Any] | None = None,
     intent_info: dict[str, Any] | None = None,
+    origin: str | None = None,
+    loaded_only: bool = False,
+    bound_product_key: str = "",
 ) -> dict[str, Any]:
     """检索已审核语料（global + 当前类别 + 当前商品覆盖），返回含 trace 的结果。"""
     s = _get_store(store)
     det = detection or detect_product_context(
-        text, goods_id, sku_id, order=order, store=s, include_pending=False
+        text, goods_id, sku_id, order=order, store=s, include_pending=False,
+        origin=origin, loaded_only=loaded_only, bound_product_key=bound_product_key,
     )
     intent = intent_info or classify_intent(
         text, category_key=det.get("category_key") or "",
@@ -563,7 +667,26 @@ def retrieve_corpus(
     ck = det.get("category_key") if det.get("identified") and not det.get("ambiguous") else ""
     pk = det.get("product_key") if ck else ""
     text_l = _norm(text)
-    entries = s.list_corpus_entries(status="approved")
+    if det.get("cross_product"):
+        return {
+            "text": str(text or ""),
+            "detection": det,
+            "intent": intent,
+            "items": [],
+            "trace": [],
+            "context": "",
+            "missing_slots": [],
+            "storewide_count": 0,
+            "category_count": 0,
+            "product_count": 0,
+            "truncated": False,
+            "unknown": False,
+            "ambiguous": True,
+            "cross_product": True,
+        }
+    entries = s.list_corpus_entries(
+        status="approved", loaded_only=loaded_only, origin=origin,
+    )
 
     trace: list[dict[str, Any]] = []
     for e in entries:
@@ -686,12 +809,25 @@ def retrieve_corpus(
 from .category_packs import ATTR_LABELS as _ATTR_LABELS  # noqa: E402
 
 
-def _product_knowledge(store: Any, det: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
-    if not det.get("identified") or not det.get("product_key"):
+def _product_knowledge(
+    store: Any,
+    det: dict[str, Any],
+    *,
+    origin: str | None = None,
+    loaded_only: bool = False,
+) -> tuple[str, dict[str, Any] | None]:
+    if (
+        not det.get("identified")
+        or not det.get("product_key")
+        or det.get("ambiguous")
+        or det.get("cross_product")
+    ):
         return "", None
     s = _get_store(store)
     pk = str(det["product_key"])
-    profiles = s.list_product_profiles(status="approved", product_key=pk)
+    profiles = s.list_product_profiles(
+        status="approved", product_key=pk, loaded_only=loaded_only, origin=origin,
+    )
     if not profiles:
         return "", None
     p = profiles[0]
@@ -731,13 +867,19 @@ def build_corpus_context(
     max_items: int = 6,
     max_chars: int = 1800,
     include_product_knowledge: bool = True,
+    origin: str | None = None,
+    loaded_only: bool = False,
+    bound_product_key: str = "",
 ) -> dict[str, Any]:
     """运行时注入入口（runner 用）：返回 {context, detection, intent, items, trace, ...}。
 
     只使用已审核语料与已审核商品档案；未识别/歧义类别只注入全店通用口径。
     """
     s = _get_store(store)
-    det = detect_product_context(text, goods_id, sku_id, order=order, store=s, include_pending=False)
+    det = detect_product_context(
+        text, goods_id, sku_id, order=order, store=s, include_pending=False,
+        origin=origin, loaded_only=loaded_only, bound_product_key=bound_product_key,
+    )
     intent = classify_intent(
         text, category_key=det.get("category_key") or "",
         product_key=det.get("product_key") or "", store=s,
@@ -745,19 +887,25 @@ def build_corpus_context(
     ret = retrieve_corpus(
         text, goods_id=goods_id, sku_id=sku_id, order=order, store=s,
         max_items=max_items, max_chars=max_chars, detection=det, intent_info=intent,
+        origin=origin, loaded_only=loaded_only, bound_product_key=bound_product_key,
     )
     product_block = ""
     product = None
     if include_product_knowledge:
-        product_block, product = _product_knowledge(s, det)
+        product_block, product = _product_knowledge(
+            s, det, origin=origin, loaded_only=loaded_only,
+        )
     if product_block:
         ret["context"] = _compose_context(det, intent, ret["items"], product_block=product_block)
     ret["product_knowledge"] = product_block
     ret["product_profile_id"] = int(product["id"]) if product else None
+    ret["cross_product"] = bool(det.get("cross_product"))
+    ret["bound_product_key"] = str(det.get("bound_product_key") or bound_product_key or "")
     try:
         ret["fulfillment"] = policy_mod.resolve_fulfillment(
             text, order=order, category_key=det.get("category_key") or "",
             product_key=det.get("product_key") or "", store=s,
+            origin=origin, loaded_only=loaded_only,
         )
     except Exception:
         ret["fulfillment"] = ""
@@ -784,6 +932,8 @@ def _entry_to_pack_item(e: dict[str, Any]) -> dict[str, Any]:
         "source": e.get("source") or "",
         "source_refs": list(e.get("source_refs") or []),
         "risk_flags": list(e.get("risk_flags") or []),
+        "data_origin": normalize_data_origin(e.get("data_origin"), "real"),
+        "loaded": normalize_loaded(e.get("loaded"), True),
     }
 
 
@@ -821,6 +971,8 @@ def _product_to_pack_item(p: dict[str, Any]) -> dict[str, Any]:
         "risk_flags": list(p.get("risk_flags") or []),
         "status": p.get("status") or "pending",
         "version": int(p.get("version") or 1),
+        "data_origin": normalize_data_origin(p.get("data_origin"), "real"),
+        "loaded": normalize_loaded(p.get("loaded"), True),
     }
 
 
@@ -883,6 +1035,7 @@ _CSV_ENTRY_COLUMNS = [
     "schema_version", "intent_key", "category_key", "product_key", "scope",
     "question", "question_variants", "answer", "answer_playbook", "keywords",
     "negative_keywords", "priority", "status", "source", "confidence", "risk_flags",
+    "data_origin", "loaded",
 ]
 
 
@@ -946,6 +1099,8 @@ def export_corpus_pack(
                 "source": e.get("source") or "",
                 "confidence": e.get("confidence") or 0.0,
                 "risk_flags": ",".join(str(k) for k in (e.get("risk_flags") or [])),
+                "data_origin": normalize_data_origin(e.get("data_origin"), "real"),
+                "loaded": 1 if normalize_loaded(e.get("loaded"), True) else 0,
             })
         return buf.getvalue()
     raise ValueError(f"不支持的导出格式 {fmt!r}（支持 json/jsonl/csv）")
@@ -1207,6 +1362,8 @@ def _validate_entry_payload(item: dict[str, Any]) -> tuple[dict[str, Any], bool,
         "source_refs": _to_key_list(item.get("source_refs")),
         "risk_flags": list(dict.fromkeys(_to_key_list(item.get("risk_flags")) + flags)),
         "status": item.get("status") or "",
+        "data_origin": normalize_data_origin(item.get("data_origin", item.get("origin")), "real"),
+        "loaded": normalize_loaded(item.get("loaded"), True),
     }
     return payload, hard, flags, _playbook_text(pb2) + "\n" + "\n".join(variants)
 
@@ -1285,6 +1442,8 @@ def _validate_product_payload(item: dict[str, Any]) -> tuple[dict[str, Any], boo
         "risk_flags": list(dict.fromkeys(_to_key_list(item.get("risk_flags")) + flags)),
         "status": item.get("status") or "",
         "version": int(item.get("version") or 1),
+        "data_origin": normalize_data_origin(item.get("data_origin", item.get("origin")), "real"),
+        "loaded": normalize_loaded(item.get("loaded"), True),
     }
     text = "\n".join([title, summary, " ".join(sp), " ".join(
         str((a or {}).get("value") or "") for a in attrs.values() if isinstance(a, dict)
@@ -1669,6 +1828,7 @@ def import_corpus_pack(
                             "intent_key", "category_key", "product_key", "question_variants",
                             "answer_playbook", "keywords", "negative_keywords", "priority",
                             "version", "confidence", "source", "source_refs", "risk_flags", "status",
+                            "data_origin", "loaded",
                         )
                     })
                     counts["entry"]["updated"] += 1

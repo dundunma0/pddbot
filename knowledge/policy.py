@@ -141,6 +141,8 @@ def resolve_fulfillment(
     category_key: str = "",
     product_key: str = "",
     store: Any = None,
+    origin: str | None = None,
+    loaded_only: bool = False,
 ) -> str:
     """解析当前履约模式：settings 覆盖 > 已审核商品属性 > catalog 兜底。
 
@@ -159,7 +161,10 @@ def resolve_fulfillment(
     pk = str(product_key or "").strip() or _order_goods_id(order)
     if pk:
         try:
-            for p in s.list_product_profiles(status="approved", product_key=pk):
+            for p in s.list_product_profiles(
+                status="approved", product_key=pk,
+                loaded_only=loaded_only, origin=origin,
+            ):
                 attrs = p.get("attributes") if isinstance(p.get("attributes"), dict) else {}
                 a = attrs.get("fulfillment")
                 if isinstance(a, dict) and str(a.get("value") or "").strip():
@@ -433,6 +438,8 @@ def decide_policy(
             det = corpus_mod.detect_product_context(
                 text, str(ctx.get("goods_id") or ""), str(ctx.get("sku_id") or ""),
                 order=order, store=s, include_pending=False,
+                origin=ctx.get("origin"), loaded_only=bool(ctx.get("loaded_only")),
+                bound_product_key=str(ctx.get("bound_product_key") or ""),
             )
             if det.get("identified") and not det.get("ambiguous"):
                 ck = normalize_category_key(det.get("category_key") or "")
@@ -442,7 +449,8 @@ def decide_policy(
     fulfillment = ctx.get("fulfillment")
     if fulfillment is None:
         fulfillment = resolve_fulfillment(
-            text, order=order, category_key=ck, product_key=pk, store=s
+            text, order=order, category_key=ck, product_key=pk, store=s,
+            origin=ctx.get("origin"), loaded_only=bool(ctx.get("loaded_only")),
         )
     return evaluate(
         text, order=order, redeemed=ctx.get("redeemed"),

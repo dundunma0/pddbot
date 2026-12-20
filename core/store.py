@@ -287,6 +287,8 @@ CREATE TABLE IF NOT EXISTS product_profile (
     risk_flags      TEXT NOT NULL DEFAULT '[]',
     status          TEXT NOT NULL DEFAULT 'pending',
     version         INTEGER NOT NULL DEFAULT 1,
+    data_origin     TEXT NOT NULL DEFAULT 'real',
+    loaded          INTEGER NOT NULL DEFAULT 1,
     catalog_item_id INTEGER,
     reviewed_by     TEXT NOT NULL DEFAULT '',
     reviewed_at     INTEGER,
@@ -356,6 +358,8 @@ CREATE TABLE IF NOT EXISTS corpus_entry (
     priority        INTEGER NOT NULL DEFAULT 0,
     status          TEXT NOT NULL DEFAULT 'pending',
     version         INTEGER NOT NULL DEFAULT 1,
+    data_origin     TEXT NOT NULL DEFAULT 'real',
+    loaded          INTEGER NOT NULL DEFAULT 1,
     confidence      REAL NOT NULL DEFAULT 0.0,
     source          TEXT NOT NULL DEFAULT '',
     source_refs     TEXT NOT NULL DEFAULT '[]',
@@ -468,6 +472,30 @@ def normalize_review_status(status: Any, default: str = "pending") -> str:
     if s not in _KNOWLEDGE_REVIEW_STATUS:
         raise ValueError(f"不支持的状态 {status!r}（允许 pending/draft/approved/enabled/rejected）")
     return _KNOWLEDGE_REVIEW_STATUS[s]
+
+
+def normalize_data_origin(value: Any, default: str = "real") -> str:
+    """数据来源标签：真实平台/导入数据 = real；示例/测试夹具 = test。"""
+    s = str(value or "").strip().lower()
+    if s in ("test", "测试", "sample", "demo", "mock", "fixture", "test_only"):
+        return "test"
+    if s in ("real", "真实", "live", "platform", "prod", "production", "actual"):
+        return "real"
+    return default
+
+
+def normalize_loaded(value: Any, default: bool = True) -> bool:
+    """运行时是否加载该项。SQLite 存 0/1；Python 侧统一为 bool。"""
+    if value is None:
+        return bool(default)
+    if isinstance(value, str):
+        raw = value.strip().lower()
+        if raw in ("0", "false", "no", "off", "否", "不加载"):
+            return False
+        if raw in ("1", "true", "yes", "on", "是", "加载"):
+            return True
+        return bool(default)
+    return bool(value)
 
 
 def normalize_category_key(value: Any) -> str:
@@ -1551,6 +1579,10 @@ class Store:
                     d[k] = json.loads(s)
                 except Exception:
                     pass
+        if "data_origin" in d:
+            d["data_origin"] = normalize_data_origin(d.get("data_origin"))
+        if "loaded" in d:
+            d["loaded"] = normalize_loaded(d.get("loaded"))
         return d
 
     @classmethod
@@ -1792,6 +1824,18 @@ class Store:
                 self._conn.execute(
                     "ALTER TABLE corpus_intent ADD COLUMN target_attr TEXT NOT NULL DEFAULT ''",
                 )
+            for table in ("product_profile", "corpus_entry"):
+                cols_t = {
+                    r[1] for r in self._conn.execute(f"PRAGMA table_info({table})").fetchall()
+                }
+                if cols_t and "data_origin" not in cols_t:
+                    self._conn.execute(
+                        f"ALTER TABLE {table} ADD COLUMN data_origin TEXT NOT NULL DEFAULT 'real'",
+                    )
+                if cols_t and "loaded" not in cols_t:
+                    self._conn.execute(
+                        f"ALTER TABLE {table} ADD COLUMN loaded INTEGER NOT NULL DEFAULT 1",
+                    )
             self._conn.commit()
         if cols:
             rows = self._query("SELECT * FROM catalog_item ORDER BY id")
@@ -2163,8 +2207,8 @@ class Store:
                     dedupe_key, product_key, category_key, title, aliases, keywords,
                     summary, selling_points, attributes, constraints, related_resources,
                     source, source_refs, confidence, risk_flags, status, version,
-                    catalog_item_id, created_at, updated_at
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    data_origin, loaded, catalog_item_id, created_at, updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
                 (
                     key, pk, ck, title,
@@ -2180,6 +2224,8 @@ class Store:
                     float(item.get("confidence") or 0.0),
                     json.dumps(_to_key_list(item.get("risk_flags")), ensure_ascii=False),
                     status, int(item.get("version") or 1),
+                    normalize_data_origin(item.get("data_origin", item.get("origin")), "real"),
+                    1 if normalize_loaded(item.get("loaded"), True) else 0,
                     item.get("catalog_item_id"), ts, ts,
                 ),
             )
@@ -2194,6 +2240,9 @@ class Store:
         status: str | None = None,
         category_key: str | None = None,
         product_key: str | None = None,
+        *,
+        loaded_only: bool = False,
+        origin: str | None = None,
     ) -> list[dict[str, Any]]:
         sql = "SELECT * FROM product_profile WHERE 1=1"
         params: list[Any] = []
@@ -2206,6 +2255,11 @@ class Store:
         if product_key is not None:
             sql += " AND product_key=?"
             params.append(str(product_key))
+        if loaded_only:
+            sql += " AND loaded=1"
+        if origin is not None:
+            sql += " AND data_origin=?"
+            params.append(normalize_data_origin(origin))
         sql += " ORDER BY category_key, product_key, id"
         return [self._decode_product_profile(r) for r in self._query(sql, params)]
 
@@ -2221,6 +2275,7 @@ class Store:
             "source_refs": "l", "confidence": "f", "risk_flags": "l", "status": "status",
             "version": "i", "catalog_item_id": "raw", "reviewed_by": "s",
             "reviewed_at": "i", "review_note": "s",
+            "data_origin": "origin", "origin": "origin", "loaded": "bool",
         }
         self._knowledge_update("product_profile", item_id, fields, allowed)
         return self.get_product_profile(item_id)
@@ -2229,6 +2284,20 @@ class Store:
         self, item_id: int, action: str, reviewer: str = "", note: str = ""
     ) -> dict[str, Any] | None:
         self._knowledge_review("product_profile", item_id, action, reviewer, note)
+        return self.get_product_profile(item_id)
+
+    def set_product_loaded(self, item_id: int, loaded: bool) -> dict[str, Any] | None:
+        self._exec(
+            "UPDATE product_profile SET loaded=?, updated_at=? WHERE id=?",
+            (1 if normalize_loaded(loaded, True) else 0, self.now(), int(item_id)),
+        )
+        return self.get_product_profile(item_id)
+
+    def set_product_origin(self, item_id: int, origin: str) -> dict[str, Any] | None:
+        self._exec(
+            "UPDATE product_profile SET data_origin=?, updated_at=? WHERE id=?",
+            (normalize_data_origin(origin), self.now(), int(item_id)),
+        )
         return self.get_product_profile(item_id)
 
     # ---------- corpus_pack ----------
@@ -2335,8 +2404,8 @@ class Store:
                     dedupe_key, pack_id, intent_key, scope, category_key, product_key,
                     question_variants, answer_playbook, keywords, negative_keywords,
                     priority, status, version, confidence, source, source_refs,
-                    risk_flags, created_at, updated_at
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    risk_flags, data_origin, loaded, created_at, updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
                 (
                     key, item.get("pack_id"), ik, scope, ck, pk,
@@ -2348,6 +2417,8 @@ class Store:
                     float(item.get("confidence") or 0.0), str(item.get("source") or ""),
                     json.dumps(_to_key_list(item.get("source_refs")), ensure_ascii=False),
                     json.dumps(_to_key_list(item.get("risk_flags")), ensure_ascii=False),
+                    normalize_data_origin(item.get("data_origin", item.get("origin")), "real"),
+                    1 if normalize_loaded(item.get("loaded"), True) else 0,
                     ts, ts,
                 ),
             )
@@ -2366,6 +2437,8 @@ class Store:
         intent_key: str | None = None,
         scope: str | None = None,
         limit: int | None = None,
+        loaded_only: bool = False,
+        origin: str | None = None,
     ) -> list[dict[str, Any]]:
         sql = "SELECT * FROM corpus_entry WHERE 1=1"
         params: list[Any] = []
@@ -2384,6 +2457,11 @@ class Store:
         if scope:
             sql += " AND scope=?"
             params.append(str(scope))
+        if loaded_only:
+            sql += " AND loaded=1"
+        if origin is not None:
+            sql += " AND data_origin=?"
+            params.append(normalize_data_origin(origin))
         sql += " ORDER BY priority DESC, id ASC"
         if limit:
             sql += " LIMIT ?"
@@ -2450,6 +2528,12 @@ class Store:
         version = int(f.get("version", existing.get("version") or 1) or 1)
         confidence = float(f.get("confidence", existing.get("confidence") or 0.0) or 0.0)
         source = str(f.get("source", existing.get("source") or "") or "")
+        data_origin = normalize_data_origin(
+            f.get("data_origin", f.get("origin", existing.get("data_origin"))), "real"
+        )
+        loaded = 1 if normalize_loaded(
+            f.get("loaded", existing.get("loaded")), bool(existing.get("loaded", True))
+        ) else 0
         reviewed_by = str(f.get("reviewed_by", existing.get("reviewed_by") or "") or "")
         reviewed_at = f.get("reviewed_at", existing.get("reviewed_at"))
         review_note = str(f.get("review_note", existing.get("review_note") or "") or "")
@@ -2459,7 +2543,8 @@ class Store:
                 dedupe_key=?, intent_key=?, scope=?, category_key=?, product_key=?,
                 question_variants=?, answer_playbook=?, keywords=?, negative_keywords=?,
                 priority=?, status=?, version=?, confidence=?, source=?, source_refs=?,
-                risk_flags=?, reviewed_by=?, reviewed_at=?, review_note=?, updated_at=?
+                risk_flags=?, data_origin=?, loaded=?,
+                reviewed_by=?, reviewed_at=?, review_note=?, updated_at=?
             WHERE id=?
             """,
             (
@@ -2471,6 +2556,7 @@ class Store:
                 priority, status, version, confidence, source,
                 json.dumps(source_refs, ensure_ascii=False),
                 json.dumps(risk_flags, ensure_ascii=False),
+                data_origin, loaded,
                 reviewed_by, reviewed_at, review_note, self.now(), item_id,
             ),
         )
@@ -2480,6 +2566,20 @@ class Store:
         self, item_id: int, action: str, reviewer: str = "", note: str = ""
     ) -> dict[str, Any] | None:
         self._knowledge_review("corpus_entry", item_id, action, reviewer, note)
+        return self.get_corpus_entry(item_id)
+
+    def set_corpus_entry_loaded(self, item_id: int, loaded: bool) -> dict[str, Any] | None:
+        self._exec(
+            "UPDATE corpus_entry SET loaded=?, updated_at=? WHERE id=?",
+            (1 if normalize_loaded(loaded, True) else 0, self.now(), int(item_id)),
+        )
+        return self.get_corpus_entry(item_id)
+
+    def set_corpus_entry_origin(self, item_id: int, origin: str) -> dict[str, Any] | None:
+        self._exec(
+            "UPDATE corpus_entry SET data_origin=?, updated_at=? WHERE id=?",
+            (normalize_data_origin(origin), self.now(), int(item_id)),
+        )
         return self.get_corpus_entry(item_id)
 
     # ---------- knowledge_gap ----------
@@ -2910,6 +3010,10 @@ class Store:
                 val = json.dumps(self._norm_attributes(v), ensure_ascii=False)
             elif kind == "status":
                 val = normalize_review_status(v)
+            elif kind == "origin":
+                val = normalize_data_origin(v)
+            elif kind == "bool":
+                val = 1 if normalize_loaded(v) else 0
             elif kind == "f":
                 val = float(v)
             elif kind == "i":

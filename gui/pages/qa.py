@@ -58,6 +58,7 @@ from gui.pages.knowledge import (
     select_by_id,
     status_cn,
 )
+from gui.pages.test_studio import KnowledgeStudioPage
 from gui.theme import (
     enforce_button_heights,
     hint_label,
@@ -531,6 +532,8 @@ class QaPage(QWidget):
         self.knowledge_page = KnowledgePage(self.main_window)
         self.tabs.addTab(self.knowledge_page, "知识库 · 归档 / 生成 / 审核")
         self.tabs.addTab(self._build_legacy_tab(), "标准问答（旧）")
+        self.studio_page = KnowledgeStudioPage(self.main_window)
+        self.tabs.addTab(self.studio_page, "商品问答管理 · 模拟会话")
         self.tabs.currentChanged.connect(self._on_tab_changed)
         layout.addWidget(self.tabs, 1)
 
@@ -723,6 +726,8 @@ class QaPage(QWidget):
         w = self.tabs.widget(index)
         if w is self.knowledge_page:
             self.knowledge_page.on_shown()
+        elif w is self.studio_page:
+            self.studio_page.refresh_all()
         elif w is getattr(self, "_legacy_tab_widget", None):
             self._refresh_legacy()
         elif index == 2:

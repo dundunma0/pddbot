@@ -4,7 +4,14 @@
 带应用图标）。目标：把「源码双击 `start.bat` / `uv run python -m gui.app`」变成「双击一个 exe」，
 同时保证**数据库、日志、登录态、raw_chats、.env 等可变数据永远落在可持久目录，不写进 onefile 的临时解包目录**。
 
-> **增量重建（2026-12-20 11:58:13，修复首页 tasklist 控制台弹窗）**：新增 `core/subproc.py`
+> **增量重建（2026-12-20 12:41:16，商品问答管理器 + 测试样例 + 模拟会话）**：
+> 新增「商品问答管理 · 模拟会话」标签页、`knowledge/sample_data.py`、`knowledge/simulator.py`；
+> `product_profile` / `corpus_entry` 增加真实/测试标签与按项加载开关；运行时固定真实来源，
+> 绑定商品后拒绝跨品召回。知识库测试 103/103、工作流 50/50、知识库 UI 137/137、
+> 模拟台 UI 2/2、主题 43/43、runtime 13/13 + hidden 4/4。
+> 新 EXE `101,311,395` bytes，sha256 `4a681e80b5ade31ce13970694bba0bb7485e17c19e0539d72f3a727750c9c7fb`。
+>
+> **上一增量（2026-12-20 11:58:13，修复首页 tasklist 控制台弹窗）**：新增 `core/subproc.py`
 > （`CREATE_NO_WINDOW` 隐藏子进程），`runtime/workbench_bridge.py` 与 `knowledge/workbench.py`
 > 的只读进程探测统一走 `run_hidden`；新增 4 个隐藏子进程测试，runtime 回归 13/13。
 > 新 EXE `101,257,981` bytes，sha256 `2a140f2e24bab7a8800dbb6c9b26fb9707c20bd5746520c239ffa0e9f4c769a0`。

@@ -302,6 +302,10 @@ def adjudicate_boundary(
     use_llm: bool = True,
     store: Any = None,
     timeout_s: float | None = None,
+    origin: str | None = None,
+    loaded_only: bool = False,
+    bound_product_key: str = "",
+    audit: bool = True,
 ) -> dict[str, Any]:
     """动态边界判定：LLM 严格 JSON + 硬底线地板约束；不可用/失败时确定性 fallback。
 
@@ -313,6 +317,11 @@ def adjudicate_boundary(
     """
     ctx = dict(context) if isinstance(context, dict) else {}
     s = _store_of(store, ctx)
+    if origin is None:
+        origin = ctx.get("origin")
+    loaded_only = bool(loaded_only or ctx.get("loaded_only"))
+    if not bound_product_key:
+        bound_product_key = str(ctx.get("bound_product_key") or "")
     msg = str(message or "").strip()
     order = ctx.get("order") if isinstance(ctx.get("order"), dict) else None
     ck = normalize_category_key(ctx.get("category_key") or "")
@@ -328,6 +337,7 @@ def adjudicate_boundary(
             det = corpus_mod.detect_product_context(
                 msg, str(ctx.get("goods_id") or ""), str(ctx.get("sku_id") or ""),
                 order=order, store=s, include_pending=False,
+                origin=origin, loaded_only=loaded_only, bound_product_key=bound_product_key,
             )
             ck = normalize_category_key(det.get("category_key") or "")
             pk = str(det.get("product_key") or "")
@@ -336,7 +346,8 @@ def adjudicate_boundary(
     fulfillment = ctx.get("fulfillment")
     if fulfillment is None:
         fulfillment = policy_mod.resolve_fulfillment(
-            msg, order=order, category_key=ck, product_key=pk, store=s
+            msg, order=order, category_key=ck, product_key=pk, store=s,
+            origin=origin, loaded_only=loaded_only,
         )
     fulfillment = str(fulfillment or "")
     ctx["fulfillment"] = fulfillment
@@ -357,7 +368,8 @@ def adjudicate_boundary(
 
     if not use_llm:
         verdict = _fallback_verdict(msg, ctx, deterministic, fallback_reason="llm_disabled")
-        _audit(verdict, msg, ctx, s)
+        if audit:
+            _audit(verdict, msg, ctx, s)
         return verdict
 
     rules_block = ""
@@ -372,6 +384,7 @@ def adjudicate_boundary(
             _kb = corpus_mod.build_corpus_context(
                 msg, str(ctx.get("goods_id") or ""), str(ctx.get("sku_id") or ""),
                 store=s, order=order, max_items=3, max_chars=900,
+                origin=origin, loaded_only=loaded_only, bound_product_key=bound_product_key,
             )
             product_block = str(_kb.get("product_knowledge") or "") + (
                 "\n" + str(_kb.get("context") or "")[:600] if _kb.get("context") else ""
@@ -400,7 +413,8 @@ def adjudicate_boundary(
             msg, ctx, deterministic, fallback_reason="llm_unavailable" if llm_err and not llm_err.startswith("parse") else "llm_parse_error",
             llm_error=llm_err,
         )
-        _audit(verdict, msg, ctx, s)
+        if audit:
+            _audit(verdict, msg, ctx, s)
         return verdict
 
     # 3) 规范化 LLM 输出
@@ -410,7 +424,8 @@ def adjudicate_boundary(
             msg, ctx, deterministic, fallback_reason="llm_invalid_action",
             llm_error=f"invalid action={llm_action!r}",
         )
-        _audit(verdict, msg, ctx, s)
+        if audit:
+            _audit(verdict, msg, ctx, s)
         return verdict
     scene = str(raw_obj.get("scene") or "").strip().lower()
     if scene not in VALID_SCENES:
@@ -483,7 +498,8 @@ def adjudicate_boundary(
         "category_key": ck,
         "product_key": pk,
     }
-    _audit(verdict, msg, ctx, s)
+    if audit:
+        _audit(verdict, msg, ctx, s)
     return verdict
 
 
@@ -533,6 +549,10 @@ def adjudicate_and_record(
     use_llm: bool = True,
     record_suggested: bool = True,
     timeout_s: float | None = None,
+    origin: str | None = None,
+    loaded_only: bool = False,
+    bound_product_key: str = "",
+    audit: bool = True,
 ) -> dict[str, Any]:
     """判定 + 将 LLM 的 suggested_rule 写入 policy_rule 草稿(pending)。
 
@@ -544,7 +564,9 @@ def adjudicate_and_record(
     if s is not None:
         ctx.setdefault("store", s)
     verdict = adjudicate_boundary(
-        message, ctx, llm=llm, use_llm=use_llm, store=s, timeout_s=timeout_s
+        message, ctx, llm=llm, use_llm=use_llm, store=s, timeout_s=timeout_s,
+        origin=origin, loaded_only=loaded_only, bound_product_key=bound_product_key,
+        audit=audit,
     )
     verdict["recorded_rule_id"] = None
     verdict["recorded_rule_status"] = None

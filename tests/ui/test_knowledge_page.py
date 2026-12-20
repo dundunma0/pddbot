@@ -218,7 +218,7 @@ def main() -> int:
     check(hasattr(win, "btn_knowledge") and win.btn_knowledge.text().endswith("知识库"),
           "左侧栏底部独立「知识库」入口按钮存在", win.btn_knowledge.text() if hasattr(win, "btn_knowledge") else "缺失")
     check(win.knowledge_page is kp and isinstance(kp, KnowledgePage), "主窗口持有知识库工作台（问答页内嵌）")
-    check(qa_page.tabs.count() == 3, "问答页 3 个标签：分类语料库 / 知识库 / 标准问答（旧）",
+    check(qa_page.tabs.count() == 4, "问答页 4 个标签：分类语料库 / 知识库 / 标准问答（旧）/ 商品问答管理·模拟会话",
           " / ".join(qa_page.tabs.tabText(i) for i in range(qa_page.tabs.count())))
     check(hasattr(qa_page, "cb_filter") and hasattr(qa_page, "legacy_cb_filter"),
           "QaPage.cb_filter（类别筛选，主题测试下拉打开态用）与旧筛选 legacy_cb_filter 均存在")

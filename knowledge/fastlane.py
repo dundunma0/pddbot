@@ -156,12 +156,16 @@ def _load_rules(
     category_key: str = "",
     product_key: str = "",
     settings_get: Callable[[str, Any], Any] | None = None,
+    origin: str | None = None,
+    loaded_only: bool = False,
 ) -> list[dict[str, Any]]:
     """从已审核（approved）语料构建快通道规则；按三层隔离只取当前类别/商品 + 全店通用。"""
     out: list[dict[str, Any]] = []
     if store is not None:
         try:
-            rows = store.list_corpus_entries(status="approved")
+            rows = store.list_corpus_entries(
+                status="approved", loaded_only=loaded_only, origin=origin,
+            )
         except Exception:
             rows = []
         ck = str(category_key or "").strip()
@@ -264,6 +268,8 @@ def match_fastlane(
     policy: dict[str, Any] | None = None,
     include_availability: bool = True,
     extra_grounding: Any = None,
+    origin: str | None = None,
+    loaded_only: bool = False,
 ) -> dict[str, Any]:
     """快通道匹配。返回 {matched, action: reply|handoff|none, text, entry_id, score, reason,...}。"""
     g = _getter(settings_get)
@@ -314,7 +320,8 @@ def match_fastlane(
         return base
 
     rules = _load_rules(
-        store, category_key=category_key, product_key=product_key, settings_get=settings_get
+        store, category_key=category_key, product_key=product_key, settings_get=settings_get,
+        origin=origin, loaded_only=loaded_only,
     )
     # 按 scope tier 优先：product > category > global（同分时更具体优先）
     tier = {"product": 2, "category": 1, "global": 0}

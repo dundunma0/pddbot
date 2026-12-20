@@ -148,6 +148,7 @@ async def _workflow_v2_pre_route(
         kb = ks_mod.build_corpus_context(
             content, goods_id="", sku_id="", store=store, order=order,
             max_items=4, max_chars=1400,
+            origin="real", loaded_only=True,
         )
     except Exception:
         kb = {}
@@ -164,6 +165,7 @@ async def _workflow_v2_pre_route(
         try:
             fulfillment = policy_mod.resolve_fulfillment(
                 content, order=order, category_key=ck, product_key=pk, store=store,
+                origin="real", loaded_only=True,
             )
         except Exception:
             fulfillment = ""
@@ -178,7 +180,8 @@ async def _workflow_v2_pre_route(
         pol = policy_mod.decide_policy(
             content,
             {"order": order, "redeemed": redeemed, "category_key": ck, "product_key": pk,
-             "fulfillment": fulfillment, "store": store},
+             "fulfillment": fulfillment, "store": store,
+             "origin": "real", "loaded_only": True},
             store=store,
         )
     except Exception:
@@ -198,6 +201,7 @@ async def _workflow_v2_pre_route(
                 content, store=store, category_key=ck, product_key=pk, order=order,
                 redeemed=redeemed, fulfillment=fulfillment, policy=pol,
                 extra_grounding=str(kb.get("context") or ""),
+                origin="real", loaded_only=True,
             )
         except Exception as e:
             logger.debug("[bot] 快通道异常(忽略): {}", e)
@@ -305,9 +309,11 @@ async def _workflow_v2_pre_route(
             "uid": uid, "order": order, "category_key": ck, "product_key": pk,
             "fulfillment": fulfillment, "redeemed": redeemed, "history": history_rows,
             "store": store, "source_refs": [f"msg:{cursor_id}"],
+            "origin": "real", "loaded_only": True,
         }
         v = arb_mod.adjudicate_boundary(
             content, arb_ctx, llm=None, use_llm=use_llm_eff, store=store, timeout_s=timeout_s,
+            origin="real", loaded_only=True,
         )
     except Exception as e:
         v = {

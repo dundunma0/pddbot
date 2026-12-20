@@ -24,3 +24,4 @@ tests/ui/.tmp_preview_*/
 .idea/
 .vscode/
 *.log
+test_samples/

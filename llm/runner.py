@@ -206,6 +206,7 @@ def _build_user_message(stage: str, context: dict) -> str:
             order=order_ctx,
             max_items=6,
             max_chars=1800,
+            origin="real", loaded_only=True,
         )
         # 通用化：按当前识别到的类别/商品/履约动态注入「当前业务规则」（数据化 policy_rule）
         try:

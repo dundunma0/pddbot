@@ -540,13 +540,17 @@ class RetrievalIsolationTest(KnowledgeTestCase):
         self.assertNotIn("WEIQI", ctx["context"])
         self.assertIn("YOGA_PAN", ctx["context"])
 
-    def test_text_b_beats_order_a(self):
-        """订单是 A 但客户这轮明确问 B：不能把 A 的语料答给 B。"""
+    def test_order_a_text_b_conflict_does_not_switch_product(self):
+        """订单绑定 A 时，文本提到 B 不得切到 B 的问答（也不能拿 A 硬答 B）。"""
         ctx = ks.build_corpus_context("瑜伽是什么网盘", goods_id="100001", store=self.store)
-        self.assertEqual(ctx["detection"]["source"], "text")
-        self.assertEqual(ctx["detection"]["product_key"], "100002")
+        self.assertEqual(ctx["detection"]["source"], "goods_id_conflict")
+        self.assertEqual(ctx["detection"]["product_key"], "100001")
+        self.assertTrue(ctx["detection"]["cross_product"])
+        self.assertTrue(ctx["detection"]["ambiguous"])
+        self.assertEqual(ctx["items"], [])
+        self.assertEqual(ctx["context"], "")
         self.assertNotIn("WEIQI", ctx["context"])
-        self.assertIn("YOGA_PAN", ctx["context"])
+        self.assertNotIn("YOGA_PAN", ctx["context"])
 
     def test_generic_text_uses_goods_id_fallback(self):
         ctx = ks.build_corpus_context("资料多大", goods_id="100001", store=self.store)

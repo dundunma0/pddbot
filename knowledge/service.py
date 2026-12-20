@@ -22,7 +22,10 @@ from pathlib import Path
 from typing import Any
 
 from core import store as store_mod
-from core.store import Store, _to_key_list, normalize_category_key, normalize_review_status
+from core.store import (
+    Store, _to_key_list, normalize_category_key, normalize_data_origin,
+    normalize_loaded, normalize_review_status,
+)
 
 from . import archive as archive_mod
 from . import chat_export as chat_export_mod
@@ -713,11 +716,13 @@ def adjudicate_boundary(
     message: str, context: dict[str, Any] | None = None, *,
     llm: Any = None, use_llm: bool = True, store: Any = None,
     timeout_s: float | None = None,
+    origin: str | None = None, loaded_only: bool = False, bound_product_key: str = "",
 ) -> dict[str, Any]:
     from . import arbiter as arbiter_mod
 
     return arbiter_mod.adjudicate_boundary(
         message, context, llm=llm, use_llm=use_llm, store=_s(store), timeout_s=timeout_s,
+        origin=origin, loaded_only=loaded_only, bound_product_key=bound_product_key,
     )
 
 
@@ -725,12 +730,14 @@ def adjudicate_and_record(
     message: str, context: dict[str, Any] | None = None, *,
     llm: Any = None, use_llm: bool = True, store: Any = None,
     record_suggested: bool = True, timeout_s: float | None = None,
+    origin: str | None = None, loaded_only: bool = False, bound_product_key: str = "",
 ) -> dict[str, Any]:
     from . import arbiter as arbiter_mod
 
     return arbiter_mod.adjudicate_and_record(
         _s(store), message, context, llm=llm, use_llm=use_llm,
         record_suggested=record_suggested, timeout_s=timeout_s,
+        origin=origin, loaded_only=loaded_only, bound_product_key=bound_product_key,
     )
 
 
@@ -765,6 +772,8 @@ def list_corpus(
     category_key: str | None = None,
     product_key: str | None = None,
     intent_key: str | None = None,
+    origin: str | None = None,
+    loaded: bool | None = None,
 ) -> dict[str, Any]:
     s = _s(store)
     all_items = s.list_corpus_entries()
@@ -775,6 +784,8 @@ def list_corpus(
         and (category_key is None or normalize_category_key(e.get("category_key")) == normalize_category_key(category_key))
         and (product_key is None or str(e.get("product_key") or "") == str(product_key))
         and (intent_key is None or str(e.get("intent_key") or "") == str(intent_key))
+        and (origin is None or e.get("data_origin") == normalize_data_origin(origin))
+        and (loaded is None or bool(e.get("loaded")) == bool(loaded))
     ]
     return {"items": items, "counts": _counts_by_status(all_items)}
 
@@ -785,6 +796,8 @@ def list_products(
     status: str | None = None,
     category_key: str | None = None,
     product_key: str | None = None,
+    origin: str | None = None,
+    loaded: bool | None = None,
 ) -> dict[str, Any]:
     s = _s(store)
     all_items = s.list_product_profiles()
@@ -794,8 +807,63 @@ def list_products(
         if (st is None or p.get("status") == st)
         and (category_key is None or normalize_category_key(p.get("category_key")) == normalize_category_key(category_key))
         and (product_key is None or str(p.get("product_key") or "") == str(product_key))
+        and (origin is None or p.get("data_origin") == normalize_data_origin(origin))
+        and (loaded is None or bool(p.get("loaded")) == bool(loaded))
     ]
     return {"items": items, "counts": _counts_by_status(all_items)}
+
+
+def set_product_loaded(store: Any, item_id: int, loaded: bool) -> dict[str, Any]:
+    s = _s(store)
+    item = s.set_product_loaded(int(item_id), loaded)
+    if item is None:
+        return {"ok": False, "error": "商品档案不存在", "item": None}
+    return {"ok": True, "item": item}
+
+
+def set_product_origin(store: Any, item_id: int, origin: str) -> dict[str, Any]:
+    s = _s(store)
+    item = s.set_product_origin(int(item_id), origin)
+    if item is None:
+        return {"ok": False, "error": "商品档案不存在", "item": None}
+    return {"ok": True, "item": item}
+
+
+def set_corpus_loaded(store: Any, item_id: int, loaded: bool) -> dict[str, Any]:
+    s = _s(store)
+    item = s.set_corpus_entry_loaded(int(item_id), loaded)
+    if item is None:
+        return {"ok": False, "error": "语料条目不存在", "item": None}
+    return {"ok": True, "item": item}
+
+
+def set_corpus_origin(store: Any, item_id: int, origin: str) -> dict[str, Any]:
+    s = _s(store)
+    item = s.set_corpus_entry_origin(int(item_id), origin)
+    if item is None:
+        return {"ok": False, "error": "语料条目不存在", "item": None}
+    return {"ok": True, "item": item}
+
+
+def install_sample_data(store: Any = None, **kwargs: Any) -> dict[str, Any]:
+    """安装/重置内置测试商品、问答和示例会话（全部标记 test，不进入真实客户链路）。"""
+    from . import sample_data as sample_mod
+
+    return sample_mod.install_sample_data(_s(store), **kwargs)
+
+
+def list_sample_chats() -> list[dict[str, Any]]:
+    from . import sample_data as sample_mod
+
+    return sample_mod.list_sample_chats()
+
+
+def simulate_message(text: str, *, store: Any = None, **kwargs: Any) -> dict[str, Any]:
+    """离线模拟会话：真实/测试来源隔离、商品绑定、边界/规则/RAG 全链路，不发送不落库。"""
+    from . import simulator as simulator_mod
+
+    kwargs.setdefault("store", _s(store))
+    return simulator_mod.simulate_message(text, **kwargs)
 
 
 def list_gaps(store: Any = None, *, status: str | None = None, kind: str | None = None) -> dict[str, Any]:
@@ -1086,10 +1154,14 @@ def classify(
     sku_id: str = "",
     order: dict[str, Any] | None = None,
     store: Any = None,
+    origin: str | None = None,
+    loaded_only: bool = False,
+    bound_product_key: str = "",
 ) -> dict[str, Any]:
     s = _s(store)
     det = corpus_mod.detect_product_context(
-        text, goods_id, sku_id, order=order, store=s, include_pending=False
+        text, goods_id, sku_id, order=order, store=s, include_pending=False,
+        origin=origin, loaded_only=loaded_only, bound_product_key=bound_product_key,
     )
     intent = corpus_mod.classify_intent(
         text, category_key=det.get("category_key") or "",
@@ -1107,10 +1179,14 @@ def build_corpus_context(
     order: dict[str, Any] | None = None,
     max_items: int = 6,
     max_chars: int = 1800,
+    origin: str | None = None,
+    loaded_only: bool = False,
+    bound_product_key: str = "",
 ) -> dict[str, Any]:
     return corpus_mod.build_corpus_context(
         text, goods_id, sku_id, store=_s(store), order=order,
         max_items=max_items, max_chars=max_chars,
+        origin=origin, loaded_only=loaded_only, bound_product_key=bound_product_key,
     )
 
 
@@ -1120,9 +1196,15 @@ def preview_injection(
     goods_id: str = "",
     sku_id: str = "",
     order: dict[str, Any] | None = None,
+    origin: str | None = None,
+    loaded_only: bool = False,
+    bound_product_key: str = "",
 ) -> dict[str, Any]:
     """GUI 检索测试/注入预览：返回与 runner 注入相同的 context 与完整 trace。"""
-    return build_corpus_context(text, goods_id, sku_id, store=store, order=order)
+    return build_corpus_context(
+        text, goods_id, sku_id, store=store, order=order,
+        origin=origin, loaded_only=loaded_only, bound_product_key=bound_product_key,
+    )
 
 
 def policy_summary() -> dict[str, Any]:
@@ -1219,6 +1301,27 @@ class KnowledgeService:
     def list_products(self, **kwargs: Any) -> dict[str, Any]:
         return list_products(self._s(), **kwargs)
 
+    def set_product_loaded(self, item_id: int, loaded: bool) -> dict[str, Any]:
+        return set_product_loaded(self._s(), item_id, loaded)
+
+    def set_product_origin(self, item_id: int, origin: str) -> dict[str, Any]:
+        return set_product_origin(self._s(), item_id, origin)
+
+    def set_corpus_loaded(self, item_id: int, loaded: bool) -> dict[str, Any]:
+        return set_corpus_loaded(self._s(), item_id, loaded)
+
+    def set_corpus_origin(self, item_id: int, origin: str) -> dict[str, Any]:
+        return set_corpus_origin(self._s(), item_id, origin)
+
+    def install_sample_data(self, **kwargs: Any) -> dict[str, Any]:
+        return install_sample_data(self._s(), **kwargs)
+
+    def list_sample_chats(self) -> list[dict[str, Any]]:
+        return list_sample_chats()
+
+    def simulate_message(self, text: str, **kwargs: Any) -> dict[str, Any]:
+        return simulate_message(text, store=self._s(), **kwargs)
+
     def list_gaps(self, **kwargs: Any) -> dict[str, Any]:
         return list_gaps(self._s(), **kwargs)
 
@@ -1290,11 +1393,13 @@ __all__ = [
     "import_file",
     "import_raw_bytes",
     "import_text",
+    "install_sample_data",
     "list_categories",
     "list_corpus",
     "list_gaps",
     "list_intents",
     "list_products",
+    "list_sample_chats",
     "policy_summary",
     "preview_injection",
     "resolve_gap",
@@ -1302,6 +1407,11 @@ __all__ = [
     "review_corpus",
     "review_intent",
     "review_product",
+    "set_corpus_loaded",
+    "set_corpus_origin",
+    "set_product_loaded",
+    "set_product_origin",
+    "simulate_message",
     "stats",
     "workbench_status",
 ]

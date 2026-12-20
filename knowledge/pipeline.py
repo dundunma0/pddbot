@@ -723,6 +723,7 @@ async def run_pipeline(
             kb = ks.build_corpus_context(
                 _user_text, goods_id=goods_id, sku_id=sku_id, store=s, order=order,
                 max_items=6, max_chars=1800,
+                origin="real", loaded_only=True,
             ) if s is not None else {}
         except Exception:
             kb = {}
@@ -736,6 +737,7 @@ async def run_pipeline(
             try:
                 fulfillment = policy_mod.resolve_fulfillment(
                     text, order=order, category_key=ck, product_key=pk, store=s,
+                    origin="real", loaded_only=True,
                 )
             except Exception:
                 fulfillment = ""
@@ -798,6 +800,7 @@ async def run_pipeline(
             result["llm_called"] = result["llm_called"] or bool(use_llm_eff)
             v = arbiter_mod.adjudicate_boundary(
                 text, arb_ctx, llm=llm, use_llm=use_llm_eff, store=s, timeout_s=timeout_s,
+                origin="real", loaded_only=True,
             )
             result["llm_used"] = result["llm_used"] or bool(v.get("llm_used"))
             result["arbiter"] = v
@@ -991,6 +994,7 @@ async def run_pipeline(
                 text, store=s, category_key=ck, product_key=pk, order=order,
                 redeemed=redeemed, fulfillment=fulfillment, now=now,
                 settings_get=settings_get, policy=policy, extra_grounding=kb_ctx,
+                origin="real", loaded_only=True,
             )
             result["fastlane"] = {k: v for k, v in fl.items() if k not in ("grounding", "policy", "availability")}
             if fl.get("availability"):
