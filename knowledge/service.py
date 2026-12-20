@@ -821,8 +821,28 @@ def set_product_loaded(store: Any, item_id: int, loaded: bool) -> dict[str, Any]
     return {"ok": True, "item": item}
 
 
+def product_can_be_real(item: dict[str, Any] | None) -> bool:
+    """是否允许“真实”标签：只认可登录账号/平台同步来源的商品。"""
+    from .sample_data import product_can_be_real as _can
+
+    return bool(_can(item))
+
+
 def set_product_origin(store: Any, item_id: int, origin: str) -> dict[str, Any]:
     s = _s(store)
+    if normalize_data_origin(origin) == "real":
+        cur = s.get_product_profile(int(item_id))
+        if cur is None:
+            return {"ok": False, "error": "商品档案不存在", "item": None}
+        from .sample_data import product_can_be_real
+
+        if not product_can_be_real(cur):
+            return {
+                "ok": False,
+                "error": "只有登录账号/平台同步来源（source 以 platform_account: / pdd_account: / "
+                         "platform_sync: 开头）的商品才可标为真实；示例与模拟商品固定为测试标签。",
+                "item": cur,
+            }
     item = s.set_product_origin(int(item_id), origin)
     if item is None:
         return {"ok": False, "error": "商品档案不存在", "item": None}
@@ -839,6 +859,24 @@ def set_corpus_loaded(store: Any, item_id: int, loaded: bool) -> dict[str, Any]:
 
 def set_corpus_origin(store: Any, item_id: int, origin: str) -> dict[str, Any]:
     s = _s(store)
+    if normalize_data_origin(origin) == "real":
+        cur = s.get_corpus_entry(int(item_id))
+        if cur is None:
+            return {"ok": False, "error": "语料条目不存在", "item": None}
+        pk = str(cur.get("product_key") or "").strip()
+        src = str(cur.get("source") or "").lower()
+        blocked = src.startswith("builtin:test_sample") or pk.startswith("TEST-")
+        if not blocked and pk:
+            linked_rows = s.list_product_profiles(product_key=pk)
+            linked = linked_rows[0] if linked_rows else None
+            if linked is not None and not product_can_be_real(linked):
+                blocked = True
+        if blocked:
+            return {
+                "ok": False,
+                "error": "示例/测试问答固定为测试标签；不能改标真实。真实问答请来自平台账号数据审核。",
+                "item": cur,
+            }
     item = s.set_corpus_entry_origin(int(item_id), origin)
     if item is None:
         return {"ok": False, "error": "语料条目不存在", "item": None}
@@ -859,7 +897,7 @@ def list_sample_chats() -> list[dict[str, Any]]:
 
 
 def simulate_message(text: str, *, store: Any = None, **kwargs: Any) -> dict[str, Any]:
-    """离线模拟会话：真实/测试来源隔离、商品绑定、边界/规则/RAG 全链路，不发送不落库。"""
+    """整套系统离线模拟：独立沙箱运行工作流 v2（工单/飞书/回执/日志），不真实发送/不写主库。"""
     from . import simulator as simulator_mod
 
     kwargs.setdefault("store", _s(store))
@@ -1182,11 +1220,13 @@ def build_corpus_context(
     origin: str | None = None,
     loaded_only: bool = False,
     bound_product_key: str = "",
+    strict_intent: bool = False,
 ) -> dict[str, Any]:
     return corpus_mod.build_corpus_context(
         text, goods_id, sku_id, store=_s(store), order=order,
         max_items=max_items, max_chars=max_chars,
         origin=origin, loaded_only=loaded_only, bound_product_key=bound_product_key,
+        strict_intent=strict_intent,
     )
 
 
@@ -1199,11 +1239,13 @@ def preview_injection(
     origin: str | None = None,
     loaded_only: bool = False,
     bound_product_key: str = "",
+    strict_intent: bool = False,
 ) -> dict[str, Any]:
     """GUI 检索测试/注入预览：返回与 runner 注入相同的 context 与完整 trace。"""
     return build_corpus_context(
         text, goods_id, sku_id, store=store, order=order,
         origin=origin, loaded_only=loaded_only, bound_product_key=bound_product_key,
+        strict_intent=strict_intent,
     )
 
 
@@ -1402,6 +1444,7 @@ __all__ = [
     "list_sample_chats",
     "policy_summary",
     "preview_injection",
+    "product_can_be_real",
     "resolve_gap",
     "review_category",
     "review_corpus",

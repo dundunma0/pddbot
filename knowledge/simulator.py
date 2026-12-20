@@ -1,25 +1,33 @@
-"""离线模拟会话：商品绑定 + 真实/测试数据隔离 + 规则/RAG 全链路回放。
+"""离线整套系统模拟：工作流 v2 在独立沙箱中真实跑通。
 
-不调用外部模型、不发送消息、不写入 chat_message/action_log；仅使用已审核且
-``loaded=1`` 的数据，并按 ``origin``（real/test）严格隔离。用于“先把流程跑通”的
-测试台，也用于验证“商品 A 的问题不能引用商品 B 的问答”。
+每个模拟步骤都在临时 SQLite 沙箱（复制主库知识/规则，清空运行时表）中执行真实
+`knowledge.pipeline.run_pipeline`：策略/仲裁/快通道/RAG/输出校验/回执/工单/飞书
+payload 全部走生产代码，但：
+
+- 发送回调是模拟发送（只记录，不调用平台/浏览器）；
+- 飞书回调是模拟接收（只记录 payload，不真实 POST）；
+- 工单、action_log、chat_message、receipt 只写入临时沙箱，不污染主库；
+- 模板 LLM 被禁用（use_llm=False），不走真实 API；
+- 商品/问答严格按 origin（test/real）+ loaded=1 隔离，绑定商品后拒绝跨商品。
 """
 from __future__ import annotations
 
+import json
+import shutil
+import sqlite3
+import tempfile
 import time
+import uuid
+from pathlib import Path
 from typing import Any
 
-from core import store as store_mod
-from core.store import normalize_category_key, normalize_data_origin
-from . import arbiter as arbiter_mod
+from core.store import Store, normalize_category_key, normalize_data_origin
+from core import settings as settings_mod
 from . import corpus as corpus_mod
-from . import fastlane as fastlane_mod
-from . import policy as policy_mod
+from . import pipeline as pipeline_mod
+from . import service as service_mod
 
-SAFE_CONFLICT_REPLY = (
-    "当前会话绑定的商品与这条消息提到的商品不一致；为避免把其它商品的信息答错，"
-    "我不会引用其它商品的问答。请确认要咨询的商品，或转人工核实。"
-)
+SAFE_CONFLICT_REPLY = pipeline_mod.CROSS_PRODUCT_HANDOFF_TEXT
 SAFE_NO_MATCH_REPLY = (
     "当前没有匹配到该商品已加载且已审核的问答，我先不自动作答；"
     "可以补充具体问题，或转人工核实。"
@@ -29,20 +37,93 @@ SAFE_NONE_REPLY = (
 )
 
 
-def _safe_reply(action: str, policy: dict[str, Any] | None = None, arbiter: dict[str, Any] | None = None) -> str:
-    if isinstance(policy, dict):
-        txt = str(policy.get("suggested_reply") or "").strip()
-        if txt:
-            return txt
-    if isinstance(arbiter, dict):
-        txt = str(arbiter.get("clarifying_question") or "").strip()
-        if txt:
-            return txt
-    if action == "block":
-        return "该问题触发安全边界，暂不自动回复，请转人工处理。"
-    if action in ("escalate", "review"):
-        return "该问题需要人工客服核实，已为你转接人工，请稍等。"
-    return SAFE_NO_MATCH_REPLY
+def _store(store: Any = None) -> Any:
+    from core import store as store_mod
+    return store if store is not None else store_mod.get()
+
+
+def _sandbox_from(primary: Any) -> tuple[Store, str]:
+    """备份主库到临时文件，清空运行时表/敏感设置；返回沙箱 Store 和临时目录。"""
+    td = tempfile.mkdtemp(prefix="pddbot_sim_")
+    path = Path(td) / "sandbox.db"
+    dst = sqlite3.connect(str(path))
+    try:
+        primary._conn.backup(dst)
+    finally:
+        dst.close()
+    sb = Store(path)
+    try:
+        # 只保留知识/规则/业务配置；清空真实会话、动作日志、工单、测试状态。
+        for table in ("action_log", "chat_message", "conv_state", "handoff_ticket", "workflow_state"):
+            try:
+                exists = sb._conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+                ).fetchone()
+                if exists:
+                    sb._exec(f"DELETE FROM {table}")
+            except Exception:
+                pass
+        try:
+            sb._exec(
+                "DELETE FROM settings WHERE lower(key) LIKE '%api_key%' "
+                "OR lower(key) LIKE '%webhook%' OR lower(key) LIKE '%token%' "
+                "OR lower(key) LIKE '%secret%' OR lower(key) LIKE '%password%'"
+            )
+        except Exception:
+            pass
+        # 让沙箱内续跑状态从干净状态开始
+        sb._exec("UPDATE sqlite_sequence SET seq=0 WHERE name IN ('action_log','handoff_ticket','chat_message')")
+    except Exception:
+        pass
+    return sb, td
+
+
+def _table_exists(sb: Any, name: str) -> bool:
+    try:
+        return bool(sb._conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
+        ).fetchone())
+    except Exception:
+        return False
+
+
+def _json_or(value: Any, fallback: Any) -> Any:
+    if isinstance(value, (dict, list)):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            return json.loads(value)
+        except Exception:
+            pass
+    return fallback
+
+
+def _collect_runtime(sb: Any) -> dict[str, Any]:
+    actions: list[dict[str, Any]] = []
+    tickets: list[dict[str, Any]] = []
+    try:
+        rows = sb._query("SELECT uid, stage, tool, success, payload, ts FROM action_log ORDER BY id")
+        for r in rows[-40:]:
+            actions.append({
+                "uid": r["uid"], "stage": r["stage"], "tool": r["tool"],
+                "success": bool(r["success"]), "payload": _json_or(r["payload"], {}),
+            })
+    except Exception:
+        pass
+    try:
+        if _table_exists(sb, "handoff_ticket"):
+            for r in sb._query("SELECT * FROM handoff_ticket ORDER BY id"):
+                pay = _json_or(r["payload_json"], {})
+                slots = _json_or(r["slots_json"], {})
+                tickets.append({
+                    "id": int(r["id"]), "uid": str(r["uid"] or ""), "scene": str(r["scene"] or ""),
+                    "status": str(r["status"] or ""), "reason": str(r["reason"] or ""),
+                    "source": str(r["source"] or ""), "feishu_sent": bool(r["feishu_sent"]),
+                    "slots": slots, "payload": pay,
+                })
+    except Exception:
+        pass
+    return {"action_logs": actions, "tickets": tickets}
 
 
 def simulate_message(
@@ -56,31 +137,41 @@ def simulate_message(
     use_fastlane: bool = True,
     max_items: int = 6,
     max_chars: int = 1800,
+    uid: str = "",
 ) -> dict[str, Any]:
-    """模拟一条买家消息；返回完整判定与拟回复，不产生任何真实发送/落库。"""
-    s = store if store is not None else store_mod.get()
+    """在沙箱中跑完整工作流 v2，返回模拟结果；不真实发送、不写主库。"""
+    primary = _store(store)
     origin_n = normalize_data_origin(origin, "test")
     msg = str(text or "").strip()
     pinned = str(product_key or "").strip()
+    sim_uid = str(uid or ("sim_" + origin_n + "_001"))
+    sent_messages: list[dict[str, Any]] = []
+    feishu_calls: list[dict[str, Any]] = []
     trace: list[str] = [
-        f"来源隔离：origin={origin_n}；仅加载 approved + loaded=1 的 "
+        f"来源隔离：origin={origin_n}；仅 approved + loaded=1 的 "
         + ("测试数据" if origin_n == "test" else "真实数据"),
     ]
     base: dict[str, Any] = {
-        "ok": True, "simulated": True, "sent": False, "persisted": False,
+        "ok": True, "simulated": True, "sandbox": True,
+        # sent=False：真实世界没有发送；would_send/模拟发送见 simulated_send
+        "sent": False, "persisted": False, "would_send": False,
         "origin": origin_n, "product_key": pinned, "product_title": "",
         "text": msg, "action": "clarify", "reply": "", "source": "",
         "detection": {}, "intent": {}, "policy": None, "arbiter": None,
-        "fastlane": None, "rag": {"items": [], "context": "", "product_knowledge": ""},
-        "mismatch": None, "trace": trace,
+        "fastlane": None, "rag": {"items": [], "trace": [], "context": "", "product_knowledge": ""},
+        "mismatch": None, "handoff": None, "tickets": [],
+        "feishu": {"simulated": True, "calls": [], "sent": False, "text": ""},
+        "receipt": None, "simulated_send_messages": [],
+        "action_logs": [], "events": [], "pipeline": None,
+        "trace": trace, "uid": sim_uid,
     }
     if not msg:
         base.update(action="clarify", reply="请输入要模拟的买家消息。", source="input")
         return base
 
-    # 1) 绑定商品必须属于当前来源且已加载/已审核；否则直接拒绝，不回退到其它商品
+    # 绑定商品必须属于当前来源、已加载、已审核；否则直接拒绝，绝不回退到其它商品
     if pinned:
-        profiles = s.list_product_profiles(
+        profiles = primary.list_product_profiles(
             status="approved", product_key=pinned, loaded_only=True, origin=origin_n,
         )
         if not profiles:
@@ -95,228 +186,207 @@ def simulate_message(
             return base
         base["product_title"] = str(profiles[0].get("title") or "")
 
-    # 2) 检测（绑定优先）+ RAG（严格按商品/类别/全店层级，不跨类/不跨品）
-    kb = corpus_mod.build_corpus_context(
-        msg, "", "", store=s, order=order, max_items=max_items, max_chars=max_chars,
-        origin=origin_n, loaded_only=True, bound_product_key=pinned,
-    )
-    det = kb.get("detection") or {}
-    intent = kb.get("intent") or {}
-    cross = bool(det.get("cross_product") or kb.get("cross_product"))
-    base["detection"] = det
-    base["intent"] = {
-        "intent_key": str(intent.get("intent_key") or ""),
-        "confidence": intent.get("confidence"),
-        "reason": str(intent.get("reason") or ""),
-    }
-    detected_intent = base["intent"]["intent_key"]
-    base["rag"] = {
-        "items": [
-            it for it in list(kb.get("items") or [])
-            if not (
-                detected_intent
-                and str(it.get("intent_key") or "")
-                and str(it.get("intent_key") or "") != detected_intent
-            )
-        ],
-        "trace": list(kb.get("trace") or []),
-        "context": str(kb.get("context") or ""),
-        "product_knowledge": str(kb.get("product_knowledge") or ""),
-        "missing_slots": list(kb.get("missing_slots") or []),
-        "cross_product": cross,
-    }
-    if pinned:
-        base["product_key"] = pinned
-    elif det.get("identified") and not det.get("ambiguous"):
-        base["product_key"] = str(det.get("product_key") or "")
-
+    # 展示用同参检索（与管线同一 strict 语义）
+    try:
+        kb_view = corpus_mod.build_corpus_context(
+            msg, "", "", store=primary, order=order, max_items=max_items, max_chars=max_chars,
+            origin=origin_n, loaded_only=True, bound_product_key=pinned, strict_intent=True,
+        )
+        det_view = kb_view.get("detection") or {}
+    except Exception:
+        kb_view, det_view = {}, {}
+    base["detection"] = det_view
     trace.append(
         "商品识别："
-        f"identified={bool(det.get('identified'))} product={det.get('product_key') or '-'} "
-        f"source={det.get('source') or '-'} ambiguous={bool(det.get('ambiguous'))} "
-        f"cross_product={cross}"
+        f"identified={bool(det_view.get('identified'))} product={det_view.get('product_key') or '-'} "
+        f"source={det_view.get('source') or '-'} ambiguous={bool(det_view.get('ambiguous'))} "
+        f"cross_product={bool(det_view.get('cross_product'))}"
     )
-    if det.get("reason"):
-        trace.append("识别原因：" + str(det.get("reason") or ""))
-    if cross:
-        comps = det.get("cross_product_candidates") or []
-        names = ", ".join(str(c.get("product_key") or "") for c in comps)
+    if det_view.get("reason"):
+        trace.append("识别原因：" + str(det_view.get("reason")))
+    if det_view.get("cross_product"):
+        comps = det_view.get("cross_product_candidates") or []
         base["mismatch"] = {
-            "bound_product_key": det.get("bound_product_key") or pinned,
+            "bound_product_key": det_view.get("bound_product_key") or pinned,
             "mentioned_product_keys": [str(c.get("product_key") or "") for c in comps],
-            "reason": str(det.get("reason") or ""),
+            "reason": str(det_view.get("reason") or ""),
         }
-        trace.append(f"跨商品边界：绑定 {base['mismatch']['bound_product_key']}，文本提到 {names or '其它商品'}")
-
-    ck = (
-        normalize_category_key(det.get("category_key"))
-        if det.get("identified") and (not det.get("ambiguous") or pinned)
-        else ""
-    )
-    # 冲突时仍保留绑定商品的 ck/pk，仅用于策略上下文；不会用于检索其它商品条目
-    policy_pk = pinned or (str(det.get("product_key") or "") if det.get("identified") else "")
-    if det.get("ambiguous") and not pinned:
-        ck = ""
-        policy_pk = ""
-    base["bound_category_key"] = ck
-
-    try:
-        fulfillment = policy_mod.resolve_fulfillment(
-            msg, order=order, category_key=ck, product_key=policy_pk, store=s,
-            origin=origin_n, loaded_only=True,
+        trace.append(
+            "跨商品边界：绑定 " + str(base["mismatch"]["bound_product_key"])
+            + "，文本提到 " + (", ".join(base["mismatch"]["mentioned_product_keys"]) or "其它商品")
         )
-    except Exception:
-        fulfillment = ""
-    try:
-        pol = policy_mod.decide_policy(
-            msg,
-            {
-                "order": order, "category_key": ck, "product_key": policy_pk,
-                "fulfillment": fulfillment, "store": s, "origin": origin_n,
-                "loaded_only": True, "bound_product_key": pinned,
-            },
-            store=s,
-        )
-    except Exception:
-        pol = policy_mod.evaluate(
-            msg, order=order, fulfillment=fulfillment, category_key=ck,
-            product_key=policy_pk, store=None,
-        )
-    base["policy"] = pol
-    trace.append(
-        "策略：" + f"category={pol.get('category')} rules={pol.get('matched_rules') or []} "
-        f"requires_handoff={bool(pol.get('requires_handoff'))}"
-    )
 
+    # 真实工作流 v2：独立沙箱
+    sb: Store | None = None
+    td = ""
     try:
-        arb = arbiter_mod.adjudicate_boundary(
-            msg,
-            {
-                "order": order, "category_key": ck, "product_key": policy_pk,
-                "fulfillment": fulfillment, "origin": origin_n, "loaded_only": True,
-                "bound_product_key": pinned, "history": history or [], "store": s,
-            },
-            use_llm=False, store=s, origin=origin_n, loaded_only=True,
-            bound_product_key=pinned, audit=False,
+        sb, td = _sandbox_from(primary)
+        # 预置多轮历史，让管线本身处理最近消息/上下文
+        for i, h in enumerate(list(history or [])[-16:]):
+            role = str(h.get("role") or "user")
+            content = str(h.get("content") or "")
+            if role not in ("user", "mall_cs") or not content:
+                continue
+            try:
+                sb.upsert_chat_message(
+                    msg_id=f"simhist-{i}-{uuid.uuid4().hex[:10]}", uid=sim_uid,
+                    role=role, content=content, msg_type=0,
+                    ts=int(time.time()) - (len(list(history or [])) - i) * 2, raw={"sim_history": True},
+                )
+            except Exception:
+                pass
+
+        def _sim_send(send_text: str, uid: str = "", meta: dict[str, Any] | None = None) -> dict[str, Any]:
+            sent_messages.append({
+                "text": str(send_text or ""), "uid": str(uid or ""),
+                "meta": dict(meta or {}),
+            })
+            return {"ok": True, "sent": True, "message_id": f"SIM-OUT-{len(sent_messages)}"}
+
+        def _sim_feishu(*, event: str = "", title: str = "", text: str = "",
+                        webhook: Any = None, **kwargs: Any) -> bool:
+            feishu_calls.append({
+                "event": str(event or ""), "title": str(title or ""),
+                "text": str(text or ""), "webhook_ignored": bool(webhook) or bool(kwargs),
+            })
+            return True
+
+        def _sim_settings(key: str, default: Any = "") -> Any:
+            try:
+                v = sb.get_setting(key)
+                return default if v in (None, "") else v
+            except Exception:
+                return default
+
+        event = {
+            "uid": sim_uid, "content": msg, "msg_id": f"simmsg-{uuid.uuid4().hex[:12]}",
+            "role": "user", "source": "simulation",
+        }
+        ctx: dict[str, Any] = {
+            "goods_id": pinned, "bound_product_key": pinned,
+            "origin": origin_n, "loaded_only": True, "feishu_enabled": True,
+        }
+        if order:
+            ctx["order"] = order
+        run = pipeline_mod.run_pipeline_sync(
+            event, store=sb, context=ctx, llm=None, use_llm=False,
+            generator=None, send=_sim_send, feishu_sender=_sim_feishu,
+            settings_get=_sim_settings, origin=origin_n, simulation=True,
+            source="simulation",
+        )
+        base["pipeline"] = {
+            "status": run.get("status"), "action": run.get("action"),
+            "sent": bool(run.get("sent")), "scene": run.get("scene"),
+            "llm_called": bool(run.get("llm_called")), "llm_used": bool(run.get("llm_used")),
+            "test_mode_skipped": bool(run.get("skipped")),
+        }
+        base["events"] = list(run.get("events") or [])
+        base["trace"].extend([str(x) for x in (run.get("trace") or [])])
+        base["detection"] = run.get("detection") or det_view or {}
+        base["intent"] = run.get("intent") or (kb_view.get("intent") if isinstance(kb_view, dict) else {}) or {}
+        base["policy"] = run.get("policy") or (kb_view.get("policy") if isinstance(kb_view, dict) else None)
+        base["arbiter"] = run.get("arbiter")
+        base["fastlane"] = run.get("fastlane")
+        base["handoff"] = run.get("handoff")
+        receipt = run.get("receipt")
+        if isinstance(receipt, dict):
+            receipt = dict(receipt)
+            receipt["sandbox_sent"] = bool(receipt.get("sent"))
+            receipt["sent"] = False
+            receipt["simulated"] = True
+        base["receipt"] = receipt
+        base["rag"] = {
+            "items": list((kb_view or {}).get("items") or []),
+            "trace": list((kb_view or {}).get("trace") or []),
+            "context": str((kb_view or {}).get("context") or ""),
+            "product_knowledge": str((kb_view or {}).get("product_knowledge") or ""),
+            "missing_slots": list((kb_view or {}).get("missing_slots") or []),
+            "cross_product": bool(det_view.get("cross_product")),
+        }
+        runtime = _collect_runtime(sb)
+        base["action_logs"] = runtime["action_logs"]
+        base["tickets"] = runtime["tickets"]
+        base["simulated_send_messages"] = sent_messages
+        base["feishu"] = {
+            "simulated": True,
+            "calls": feishu_calls,
+            "sent": bool(feishu_calls),
+            "text": str((feishu_calls[-1] if feishu_calls else {}).get("text") or ""),
+        }
+        base["would_send"] = bool(run.get("sent"))
+
+        det = base["detection"] if isinstance(base["detection"], dict) else {}
+        cross = bool(det.get("cross_product") or (run.get("detection") or {}).get("cross_product"))
+        p_status = str(run.get("status") or "")
+        p_action = str(run.get("action") or "")
+        policy = base["policy"] if isinstance(base["policy"], dict) else {}
+        fl = base["fastlane"] if isinstance(base["fastlane"], dict) else {}
+
+        if cross:
+            action, source = "handoff", "cross_product_boundary"
+        elif p_status == "handoff":
+            action = "handoff"
+            if str(policy.get("category") or "allow") != "allow" or policy.get("requires_handoff"):
+                source = "policy"
+            else:
+                source = "arbiter"
+        elif p_action == "clarify" or p_status == "clarify":
+            action, source = "clarify", "clarify"
+        elif run.get("ok") and run.get("sent") and str(run.get("text") or "").strip():
+            action = "reply"
+            text_out = str(run.get("text") or "").strip()
+            if fl.get("matched") and str(fl.get("text") or "").strip() == text_out:
+                source = "fastlane"
+            elif any(
+                str((it.get("answer_playbook") or {}).get("answer") or "").strip() == text_out
+                for it in base["rag"]["items"]
+            ):
+                source = "corpus"
+            else:
+                source = "pipeline"
+        elif run.get("skipped"):
+            action, source = "blocked", "test_mode"
+        else:
+            action = "clarify" if str(run.get("text") or "").strip() else "handoff"
+            source = "pipeline"
+        base["action"] = action
+        base["source"] = source
+        base["reply"] = str(run.get("text") or "").strip() or (
+            SAFE_CONFLICT_REPLY if cross else (SAFE_NO_MATCH_REPLY if action == "clarify" else "")
+        )
+        # 跨商品/策略/仲裁转人工时，RAG 不向客户展示；保留条目只用于排查会误导。
+        if action in ("handoff", "blocked"):
+            base["rag"]["items"] = []
+        if run.get("skipped") or not run.get("ok"):
+            base["ok"] = False
+            if run.get("error"):
+                base["error"] = str(run.get("error"))
+        base["action_log_count"] = len(base["action_logs"])
+        base["ticket_count"] = len(base["tickets"])
+        base["feishu_count"] = len(feishu_calls)
+        base["trace"].append(
+            f"整套流程：status={p_status} action={base['action']} source={source} "
+            f"tickets={base['ticket_count']} feishu={base['feishu_count']} "
+            f"actions={base['action_log_count']} simulated_send={base['would_send']}"
         )
     except Exception as e:
-        arb = {"action": "review", "scene": "unknown", "error": f"{type(e).__name__}: {e}"}
-    base["arbiter"] = arb
-    trace.append(
-        "边界仲裁：" + f"action={arb.get('action')} scene={arb.get('scene')} "
-        f"need_human={arb.get('need_human')} rules={arb.get('matched_rule_ids') or []}"
-    )
-
-    # 跨商品冲突：先于任何语料回答，直接拒绝跨商品并让用户确认/转人工
-    if cross:
         base.update(
-            action="handoff", source="cross_product_boundary",
-            reply=SAFE_CONFLICT_REPLY,
+            ok=False, action="error", source="simulation_error",
+            error=f"{type(e).__name__}: {e}",
+            reply="模拟沙箱运行失败；主库未受影响。",
         )
-        trace.append("结果：跨商品冲突，未引用其它商品回答")
-        return base
-
-    # 边界策略优先于快通道/RAG
-    if pol.get("requires_handoff") or str(pol.get("category") or "allow") != "allow":
-        action = "blocked" if str(pol.get("category")) == "block" else "handoff"
-        base.update(
-            action=action, source="policy",
-            reply=_safe_reply(str(pol.get("category") or ""), policy=pol, arbiter=arb),
-        )
-        trace.append(f"结果：边界策略拦截（{pol.get('category')}），不进入快通道/RAG 自动答复")
-        return base
-
-    if str(arb.get("action") or "allow") != "allow" or arb.get("need_human"):
-        base.update(
-            action="handoff", source="arbiter",
-            reply=_safe_reply(str(arb.get("action") or "review"), policy=pol, arbiter=arb),
-        )
-        trace.append(f"结果：边界仲裁 {arb.get('action')}，转人工/复核")
-        return base
-
-    # 快通道（已审核 FAQ 高置信命中；仍受 policy 约束）
-    fl: dict[str, Any] = {"matched": False}
-    if use_fastlane:
-        try:
-            redeemed = None
-            if order:
-                try:
-                    from core import stage as stage_mod
-                    redeemed = bool(stage_mod.is_redeemed(order))
-                except Exception:
-                    redeemed = None
-            fl = fastlane_mod.match_fastlane(
-                msg, store=s, category_key=ck, product_key=policy_pk, order=order,
-                redeemed=redeemed, fulfillment=fulfillment, policy=pol,
-                origin=origin_n, loaded_only=True,
-            )
-        except Exception as e:
-            fl = {"matched": False, "reason": f"fastlane_error:{type(e).__name__}: {e}"}
-    base["fastlane"] = {
-        k: v for k, v in (fl or {}).items()
-        if k not in ("policy", "grounding")
-    }
-    trace.append(
-        f"快通道：matched={bool(fl.get('matched'))} action={fl.get('action')} "
-        f"reason={fl.get('reason')} entry={fl.get('entry_id')}"
-    )
-    fl_intent_ok = bool(
-        not (detected_intent and fl.get("intent_key"))
-        or detected_intent == str(fl.get("intent_key") or "")
-    )
-    if fl.get("matched") and fl.get("action") == "reply" and not fl.get("blocked_by_policy") and fl_intent_ok:
-        base.update(
-            action="reply", source="fastlane", reply=str(fl.get("text") or ""),
-            source_entry={
-                "entry_id": fl.get("entry_id"), "scope": fl.get("scope"),
-                "category_key": fl.get("category_key"),
-                "product_key": fl.get("product_key"),
-                "intent_key": fl.get("intent_key"),
-            },
-        )
-        trace.append("结果：快通道命中已审核问答")
-        return base
-
-    # RAG 第一条可直接使用的已审核答复
-    items = list((base.get("rag") or {}).get("items") or [])
-    chosen = None
-    for it in items:
-        it_intent = str(it.get("intent_key") or "")
-        # 同商品但不同意图也不乱答：已知意图时只接受同意图条目（缺省意图的条目只作兜底）
-        if detected_intent and it_intent and it_intent != detected_intent:
-            continue
-        pb = it.get("answer_playbook") if isinstance(it.get("answer_playbook"), dict) else {}
-        ans = str(pb.get("answer") or "").strip()
-        if ans:
-            chosen = it
-            base.update(
-                action="reply", source="corpus", reply=ans,
-                source_entry={
-                    "entry_id": it.get("entry_id") or it.get("id"),
-                    "scope": it.get("scope"),
-                    "category_key": it.get("category_key"),
-                    "product_key": it.get("product_key"),
-                    "intent_key": it.get("intent_key"),
-                    "score": it.get("score"),
-                    "question": (it.get("question_variants") or [""])[0],
-                },
-            )
-            trace.append(
-                f"结果：RAG 命中 entry={it.get('entry_id') or it.get('id')} scope={it.get('scope')} "
-                f"product={it.get('product_key') or '-'}"
-            )
-            break
-    if chosen is not None:
-        return base
-
-    # 没有可用问答：有明确绑定商品/识别商品时提示未覆盖；否则提示先加载商品
-    if pinned or (det.get("identified") and not det.get("ambiguous")):
-        base.update(action="clarify", source="no_match", reply=SAFE_NO_MATCH_REPLY)
-        trace.append("结果：已识别商品但没有匹配的已审核问答，未自动作答")
-    else:
-        base.update(action="clarify", source="no_product", reply=SAFE_NONE_REPLY)
-        trace.append("结果：未识别到已加载商品，未自动作答")
+        base["trace"].append("模拟异常：" + base["error"])
+    finally:
+        if sb is not None:
+            try:
+                sb._conn.close()
+            except Exception:
+                pass
+        if td:
+            shutil.rmtree(td, ignore_errors=True)
     return base
 
 
-__all__ = ["SAFE_CONFLICT_REPLY", "SAFE_NO_MATCH_REPLY", "SAFE_NONE_REPLY", "simulate_message"]
+__all__ = [
+    "SAFE_CONFLICT_REPLY", "SAFE_NO_MATCH_REPLY", "SAFE_NONE_REPLY", "simulate_message",
+]

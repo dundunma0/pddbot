@@ -1,74 +1,74 @@
-# 商品问答管理器 + 测试样例 + 模拟会话（v2.1.0）验证记录
+# 整套系统模拟 + 商品问答管理器 + 测试样例（v2.2.0）验证记录
 
 日期：2026-12-20
 
-## 交付内容
+## 本次交付
 
-1. **商品问答管理器**（问答页第 4 个标签「商品问答管理 · 模拟会话」）
-   - 商品表和问答表都支持逐项勾选「加载」；
-   - 每项显示「真实 / 测试」标签，可按标签、加载状态、商品过滤；
-   - 支持批量加载/取消、标为真实/标为测试；
-   - 问答计数显示各商品「已加载且已通过 / 总数」；
-   - 原有完整编辑仍在「商品」页 /「分类语料库」标签。
+1. **模拟会话 = 整套工作流沙箱**
+   - 每条模拟消息复制主库到临时 SQLite 沙箱（清空工单/聊天/动作日志/会话状态，并清除敏感设置副本），
+     真实调用生产 `knowledge.pipeline.run_pipeline(..., simulation=True, origin=该来源, use_llm=False)`；
+   - 完整经过：事件规范化 → 测试模式旁路（仅模拟）→ 来源检索 → 商品识别/跨商品边界 →
+     30+ 规则策略 → arbiter 动态边界（离线 fallback）→ 快通道 → RAG/商品知识 → 工具授权 →
+     输出校验 → 模拟发送回执 → handoff 工单 → 飞书通知 payload → action_log；
+   - 发送/飞书均为注入模拟回调：记录消息/通知正文，**不真实发送、不访问网络、不调用 DeepSeek**；
+   - 工单（`handoff_ticket`，open）、飞书标题/正文、发送回执、动作日志都在界面“最近一步明细”展示；
+   - 沙箱在单次消息结束后清理，主库的 `chat_message` / `action_log` / `handoff_ticket` 不新增记录；
+   - 退款等非 allow 边界同样产出沙箱工单与飞书通知；跨商品边界现在在管线内直接硬转人工并出单。
 
-2. **内置测试样例**（`knowledge/sample_data.py`）
-   - 4 个测试商品：汉源红花椒 250g、青花椒 200g、全麦吐司 400g、空气炸锅 4.5L；
-   - 17 条对应测试问答（覆盖保存、产地、规格、麻度/风味、配料、保质期、过敏原、功率、材质、保修等）；
-   - 4 组示例会话（含正常问答 + 跨商品提问 + 退款/过敏原等边界消息）；
-   - 统一 `data_origin=test`、`loaded=1`、`status=approved`，source=`builtin:test_sample`；
-   - 幂等安装/重置，不会覆盖同名真实商品；
-   - 示例聊天写出 `<数据目录>/test_samples/test_chats.jsonl`；
-   - 已安装到当前 `db/pddbot.db` 与 `dist/db/pddbot.db`（各 4 商品、17 问答）。
+2. **模拟拼多多真实商品信息，但固定测试标签**
+   - 4 个测试商品改为更接近商家后台/商品页的标题与快照字段：
+     - 汉源红花椒 250g 特级红花椒 香辛料调味；
+     - 青花椒 200g 鲜麻清香 凉拌蘸料专用；
+     - 全麦吐司面包 400g 早餐切片 整箱装；
+     - 家用空气炸锅 4.5L 大容量 无油多功能；
+   - 平台商品ID、店铺、售价/拼单价、库存、销量、SKU 规格、发货、评分存入
+     `attributes`，`status=reference`（只做展示，不注入 LLM 事实）；
+   - UI 商品管理器新增选中商品详情区展示以上快照信息；
+   - 所有样例商品/问答/会话仍为 `data_origin=test`、`source=builtin:test_sample`；
+   - **只有登录账号/平台同步来源的商品可为真实**：约定 source 以
+     `platform_account:` / `pdd_account:` / `platform_sync:` 开头；
+     管理器改标真实会由服务层校验拒绝示例/测试商品及测试问答；账号来源商品可正常标为真实。
 
-3. **真实/测试隔离**
-   - 真实客户链路（bot 旧路径、workflow v2、LLM runner、arbiter、fastlane）检索固定 `origin=real, loaded_only=True`；
-   - 真实来源看不到测试商品/测试问答；测试来源看不到真实数据（除非该数据被显式标为 test）；
-   - 模拟会话可显式选「测试数据 / 真实数据」；选了不属于当前来源的商品会被拒绝，不回退到其它商品。
+3. **商品问答管理器 & 模拟台**
+   - 商品/问答逐项加载、按商品/来源/加载状态过滤、批量标记、问答计数；
+   - 模拟台可选测试/真实来源、绑定商品、逐条/整段回放示例会话；
+   - 严格意图过滤覆盖管线/bot/runner/arbiter：不会拿同商品不同意图的问答硬答；
+   - 真实客户链路只加载 `origin=real & loaded=1 & approved`。
 
-4. **商品不串边界**
-   - 绑定商品（模拟会话选定 / 订单 goods_id）优先于文本识别；
-   - 文本明显提到其它商品时 `cross_product=True`：不返回任何商品/全店问答，动作 `handoff`，提示确认商品或转人工；
-   - 商品级文本候选不再使用共享类别词（避免同类别两个商品被“花椒”误判为歧义）；
-   - 同商品但意图不匹配的低证据条目，模拟会话不会拿来作答（没有该意图的已加载问答时返回未匹配）；
-   - 未加载/未审核商品被绑定时直接拒绝，不降级到其它商品。
-
-5. **模拟会话**
-   - 不做真实发送、不调用 LLM、不写 `chat_message` / `action_log`；
-   - 展示：识别来源/置信度/候选、跨商品边界、policy、arbiter、fastlane、RAG 条目与来源、拟回复；
-   - 支持「填入下一条买家消息」「回放整段示例会话」；
-   - 当前回复使用确定性离线逻辑（arbiter 强制 `use_llm=False`），用于规则与流程验证。
-
-6. **兼容性**
-   - `product_profile` / `corpus_entry` 新增 `data_origin`、`loaded`；旧库自动 ALTER 迁移，默认 `real`/`1`；
-   - 语料包 JSON/JSONL/CSV 导出与导入保留两个字段；
-   - 原有 API 均保持兼容（新增参数默认值不改变旧调用）。
+4. **数据与迁移**
+   - `product_profile` / `corpus_entry` 的 `data_origin`、`loaded` 旧库自动迁移；
+   - 语料包 JSON/JSONL/CSV 导入导出保留两字段。
 
 ## 测试结果
 
 | 项目 | 结果 |
 |---|---|
-| `python -m unittest discover -s tests\knowledge -t .` | 103/103 OK |
+| `python -m unittest discover -s tests\knowledge -t .` | 104/104 OK |
 | `python -m unittest discover -s tests\workflow -t .` | 50/50 OK |
 | `tests\ui\test_knowledge_page.py`（offscreen） | 137/137 PASS |
 | `python -m unittest tests.ui.test_test_studio` | 2/2 OK |
-| `tests\ui\test_theme.py`（native） | 43/43 PASS；对比度 265/265 |
+| `tests\ui\test_theme.py`（native） | 43/43 PASS；对比度 264/264 |
 | `tests\runtime\test_targets.py` | 13/13 PASS |
 | `python -m unittest tests.runtime.test_hidden_subprocess` | 4/4 OK |
 
-新增知识库测试（7 项）覆盖：样例安装幂等与测试标签、真实/测试隔离、加载开关、绑定商品跨品拒绝、
-同商品不跨商品 RAG、同商品不同意图不乱答、模拟不写库、语料包往返保留标签/加载状态。
-新增 UI 测试覆盖：安装样例后表格/筛选/计数、模拟正常问答、跨商品提示、示例会话回放、模拟不写库。
+新增/加强的测试覆盖：样例安装幂等/真实-测试隔离/加载开关/跨商品不召回/同商品不跨意图/
+真实标签来源限制/语料包往返、任务工单+飞书+回执+动作日志由模拟沙箱真实产出且主库不被写入、
+UI 商品快照详情/改标真实被拒绝/跨商品工单与飞书展示。
 
-## EXE
+## EXE（v2.2.0）
 
-- `dist\pddbot.exe`：`101,311,395` bytes，sha256 `4a681e80b5ade31ce13970694bba0bb7485e17c19e0539d72f3a727750c9c7fb`
-- 构建时间：2026-12-20 12:41:16，PyInstaller 6.22.3 / Python 3.11.18，onefile + windowed
-- PyInstaller 归档内确认存在：`gui.pages.test_studio`、`knowledge.sample_data`、`knowledge.simulator`
-- 启动验证：主窗口正常出现，控制台/任务列表弹窗 0；应用随后保持运行
+- `dist\pddbot.exe`：`101,322,964` bytes（96.63 MB）
+- sha256：`fad4154cd09caceb45e1f34a5d618585b27e3aa3a7d7026adfb099ad00d6ab32`
+- 构建时间：2026-12-20 13:34:15；PyInstaller 6.22.3 / Python 3.11.18；onefile + windowed
+- 归档确认：`knowledge.simulator`、`knowledge.sample_data`、`knowledge.handoff`、`gui.pages.test_studio`
+- 启动验证：主窗口正常，控制台/任务列表黑框 0；运行后无 Traceback/ERROR
+- 当前 `dist\db\pddbot.db` 与 `db\pddbot.db` 已重置为新的 4 个测试商品（模拟平台快照）、
+  17 条自然口径测试问答、4 组示例聊天（`test_samples/test_chats.jsonl`）
 
-## 已知限制
+## 边界与限制
 
-- 模拟会话为确定性离线模式，不调用真实 DeepSeek；真实 LLM 输出质量/边界仍以实际配置 Key 后测试为准。
-- 只有「真实 + 已加载 + 已通过」的商品/问答进入真实客户链路；测试样例在真实链路不可见（这是有意隔离）。
-- 商品级候选与换品检测使用商品自身标题/别名/关键词；如果真实平台商品命名高度重叠，系统会倾向歧义/澄清而不是猜测。
-- 当前示例的测试问答为人工编写的流程夹具，不代表真实店铺商品；正式使用请导入平台真实商品与已审核问答并在管理器中切换标签/加载状态。
+- 模拟整体在本地临时沙箱完成；没有登录/同步拼多多账号，因此当前真实标签下没有商品。
+  后续接登录账号时，请把同步商品 source 设置为 `platform_account:<账号>` 等前缀，才允许标为真实；
+- 沙箱的发送/飞书都是模拟回调，不验证真实通道可达性/凭据；真实通道仍在正式发送/通知配置里验证；
+- 模拟中 LLM 固定禁用，使用确定性 arbiter fallback 与规则/语料生成候选；真实 LLM 质量需配置 Key 后实测；
+- 测试样例是流程夹具，不是实际店铺商品/订单；真实商品和聊天请从登录账号数据导入/审核后再上线。

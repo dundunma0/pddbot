@@ -29,12 +29,18 @@ from typing import Any, Callable
 
 from loguru import logger
 
+from core.store import normalize_data_origin
 from . import fastlane as fastlane_mod
 from . import handoff as handoff_mod
 from . import output_guard as guard_mod
 from . import policy as policy_mod
 from . import scenes as scenes_mod
 from .output_guard import SAFE_CLARIFY_TEXT, SAFE_HANDOFF_TEXT
+
+CROSS_PRODUCT_HANDOFF_TEXT = (
+    "当前会话绑定的商品与您消息中提到的商品不一致；为避免把其它商品的信息答错，"
+    "已转人工客服为您确认商品后继续处理。"
+)
 
 # =====================================================================
 # 测试会话隔离（硬门禁，供 bot / tools / GUI / 测试共用）
@@ -344,6 +350,7 @@ def execute_controlled_tool(
     explicit_human_confirmation: bool = False,
     providers: dict[str, Callable[..., Any]] | None = None,
     context: dict[str, Any] | None = None,
+    bypass_test_mode: bool = False,
 ) -> dict[str, Any]:
     """执行受控工具（只读查询 / mock provider / 安全 stub）。越权/失败返回结构化拒绝并记审计。"""
     name = str(tool_name or "").strip()
@@ -368,10 +375,11 @@ def execute_controlled_tool(
         return {"ok": False, "denied": True, "tool": name, "reason": auth["reason"],
                 "auth": auth, "needs_human_confirmation": bool(auth.get("needs_human_confirmation"))}
     # 测试模式：工具动作前门禁（即便事件入口已放过，也再次校验）
-    if uid and test_mode_denies(uid, f"tool:{name}"):
-        return {"ok": False, "denied": True, "tool": name, "reason": "test_mode_uid_not_allowed", "auth": auth}
-    if test_mode_denies("__anonymous__", f"tool:{name}") if not uid else False:
-        return {"ok": False, "denied": True, "tool": name, "reason": "test_mode_uid_not_allowed", "auth": auth}
+    if not bypass_test_mode:
+        if uid and test_mode_denies(uid, f"tool:{name}"):
+            return {"ok": False, "denied": True, "tool": name, "reason": "test_mode_uid_not_allowed", "auth": auth}
+        if test_mode_denies("__anonymous__", f"tool:{name}") if not uid else False:
+            return {"ok": False, "denied": True, "tool": name, "reason": "test_mode_uid_not_allowed", "auth": auth}
 
     def _audit(result_ok: bool, summary: dict[str, Any], err: str | None = None) -> None:
         if st is None:
@@ -636,10 +644,14 @@ async def run_pipeline(
     settings_get: Any = None,
     providers: dict[str, Callable[..., Any]] | None = None,
     source: str | None = None,
+    origin: str = "real",
+    simulation: bool = False,
 ) -> dict[str, Any]:
     """工作流 v2 主入口（异步）。测试可注入假 arbiter LLM / generator / send / providers。"""
     s = _resolve_store(store)
     ctx = dict(context or {})
+    run_origin = normalize_data_origin(origin, "real")
+    bound_product_key = str(ctx.get("bound_product_key") or "")
     trace: list[str] = []
     result: dict[str, Any] = {
         "ok": True, "status": "", "action": "", "scene": "", "text": "", "sent": False,
@@ -664,7 +676,7 @@ async def run_pipeline(
     _evt("normalize", msg_id=msg_id, uid=uid, source=ev["event_source"])
 
     # 1) 测试会话隔离：不在名单 → 直接丢弃（不落库/不 LLM/不发送/不核销/不推进游标）
-    if test_mode_denies(uid, "event"):
+    if not simulation and test_mode_denies(uid, "event"):
         result.update(status="skipped_test_mode", action="skipped", skipped=True,
                       sent=False, llm_called=False, redeemed=False)
         _evt("test_mode_skipped", uid=uid)
@@ -723,7 +735,8 @@ async def run_pipeline(
             kb = ks.build_corpus_context(
                 _user_text, goods_id=goods_id, sku_id=sku_id, store=s, order=order,
                 max_items=6, max_chars=1800,
-                origin="real", loaded_only=True,
+                origin=run_origin, loaded_only=True, bound_product_key=bound_product_key,
+                strict_intent=True,
             ) if s is not None else {}
         except Exception:
             kb = {}
@@ -737,7 +750,7 @@ async def run_pipeline(
             try:
                 fulfillment = policy_mod.resolve_fulfillment(
                     text, order=order, category_key=ck, product_key=pk, store=s,
-                    origin="real", loaded_only=True,
+                    origin=run_origin, loaded_only=True,
                 )
             except Exception:
                 fulfillment = ""
@@ -765,6 +778,7 @@ async def run_pipeline(
         pol_ctx = {
             "order": order, "redeemed": redeemed, "category_key": ck, "product_key": pk,
             "fulfillment": fulfillment, "store": s,
+            "origin": run_origin, "loaded_only": True, "bound_product_key": bound_product_key,
         }
         try:
             policy = policy_mod.decide_policy(text, pol_ctx, store=s) if s is not None else policy_mod.evaluate(
@@ -800,7 +814,8 @@ async def run_pipeline(
             result["llm_called"] = result["llm_called"] or bool(use_llm_eff)
             v = arbiter_mod.adjudicate_boundary(
                 text, arb_ctx, llm=llm, use_llm=use_llm_eff, store=s, timeout_s=timeout_s,
-                origin="real", loaded_only=True,
+                origin=run_origin, loaded_only=True, bound_product_key=bound_product_key,
+                audit=not simulation,
             )
             result["llm_used"] = result["llm_used"] or bool(v.get("llm_used"))
             result["arbiter"] = v
@@ -954,6 +969,19 @@ async def run_pipeline(
             return result
 
         # 4) 边界判定：确定性 policy 非 allow / requires_handoff → arbiter 动态判定 → 转人工
+        if det.get("cross_product"):
+            return await _do_handoff(
+                reason="跨商品边界:" + str(det.get("reason") or "文本指向其它商品")[:160],
+                action="escalate", scene=str(result.get("scene") or "presale"),
+                soothing=CROSS_PRODUCT_HANDOFF_TEXT,
+                attempted=["product_binding", "policy", "handoff"],
+                need_human_do="确认客户要咨询的商品；不要引用其它商品问答",
+                unresolved_reason="绑定商品与文本提及商品不一致",
+                extra_slots={
+                    "bound_product_key": str(det.get("bound_product_key") or bound_product_key),
+                    "mentioned_products": [str(c.get("product_key") or "") for c in det.get("cross_product_candidates") or []],
+                },
+            )
         if str(policy.get("category") or "allow") != "allow" or policy.get("requires_handoff"):
             verdict = await _arbitrate()
             v_action = str(verdict.get("action") or "escalate")
@@ -994,7 +1022,7 @@ async def run_pipeline(
                 text, store=s, category_key=ck, product_key=pk, order=order,
                 redeemed=redeemed, fulfillment=fulfillment, now=now,
                 settings_get=settings_get, policy=policy, extra_grounding=kb_ctx,
-                origin="real", loaded_only=True,
+                origin=run_origin, loaded_only=True,
             )
             result["fastlane"] = {k: v for k, v in fl.items() if k not in ("grounding", "policy", "availability")}
             if fl.get("availability"):
@@ -1249,6 +1277,7 @@ async def run_pipeline(
                 fulfillment=fulfillment,
                 explicit_human_confirmation=bool(call.get("explicit_human_confirmation")),
                 providers=providers, context=tctx,
+                bypass_test_mode=simulation,
             )
             result["tools"].append({"name": tname, "ok": bool(tres.get("ok")),
                                     "denied": bool(tres.get("denied")), "reason": tres.get("reason") or tres.get("error") or ""})

@@ -653,6 +653,7 @@ def retrieve_corpus(
     origin: str | None = None,
     loaded_only: bool = False,
     bound_product_key: str = "",
+    strict_intent: bool = False,
 ) -> dict[str, Any]:
     """检索已审核语料（global + 当前类别 + 当前商品覆盖），返回含 trace 的结果。"""
     s = _get_store(store)
@@ -731,6 +732,17 @@ def retrieve_corpus(
         )
         relevance = kw_score + sim * 6.0 + (8.0 if intent_match else 0.0)
         if scope != "global" and relevance < 1.0:
+            continue
+        if (
+            strict_intent
+            and scope != "global"
+            and intent.get("intent_key")
+            and e.get("intent_key")
+            and not intent_match
+            and sim < 0.65
+            and kw_score < 4.0
+        ):
+            # 真实/模拟链路：已知意图不符且证据弱时不拿其它意图问答硬答
             continue
         score = (
             scope_rank
@@ -870,6 +882,7 @@ def build_corpus_context(
     origin: str | None = None,
     loaded_only: bool = False,
     bound_product_key: str = "",
+    strict_intent: bool = False,
 ) -> dict[str, Any]:
     """运行时注入入口（runner 用）：返回 {context, detection, intent, items, trace, ...}。
 
@@ -888,6 +901,7 @@ def build_corpus_context(
         text, goods_id=goods_id, sku_id=sku_id, order=order, store=s,
         max_items=max_items, max_chars=max_chars, detection=det, intent_info=intent,
         origin=origin, loaded_only=loaded_only, bound_product_key=bound_product_key,
+        strict_intent=strict_intent,
     )
     product_block = ""
     product = None

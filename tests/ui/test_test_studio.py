@@ -57,6 +57,10 @@ class StudioPageTest(unittest.TestCase):
         self.assertEqual(self.page.tbl_entries.rowCount(), 17)
         self.assertEqual(self.page.cb_sim_product.count(), 5)  # 自动 + 4 个测试商品
         self.assertIn("全部标记测试", self.page.lbl_studio_status.text())
+        self.page.tbl_products.selectRow(0)
+        detail_p = self.page.txt_product_detail.toPlainText()
+        self.assertIn("平台商品ID：", detail_p)
+        self.assertIn("固定测试", detail_p)
 
         idx = self.page.cb_sim_product.findData("TEST-HJ-HANYUAN-250")
         self.page.cb_sim_product.setCurrentIndex(idx)
@@ -71,6 +75,15 @@ class StudioPageTest(unittest.TestCase):
         self.assertEqual(out2["source"], "cross_product_boundary")
         self.assertNotIn("冷藏", out2["reply"])
         self.assertIn("cross_product=True", self.page.txt_sim_detail.toPlainText())
+        self.assertIn("【工单】沙箱 ticket=1", self.page.txt_sim_detail.toPlainText())
+        self.assertIn("【飞书通知】simulated=True", self.page.txt_sim_detail.toPlainText())
+        self.assertIn("真实发送=False", self.page.txt_sim_detail.toPlainText())
+        self.assertIn("沙箱已生成模拟工单", self.page.txt_sim_transcript.toPlainText())
+
+        # 示例商品不允许通过管理器标为真实
+        self.page.tbl_products.selectRow(0)
+        self.page._batch_product_origin("real")
+        self.assertIn("被拒绝", self.page.lbl_studio_status.text())
 
         # 示例会话回放：买家消息自动跑完，不写 chat_message/action_log
         before = (

@@ -148,7 +148,7 @@ async def _workflow_v2_pre_route(
         kb = ks_mod.build_corpus_context(
             content, goods_id="", sku_id="", store=store, order=order,
             max_items=4, max_chars=1400,
-            origin="real", loaded_only=True,
+            origin="real", loaded_only=True, strict_intent=True,
         )
     except Exception:
         kb = {}

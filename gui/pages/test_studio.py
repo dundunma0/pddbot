@@ -87,7 +87,7 @@ class KnowledgeStudioPage(QWidget):
         root.addWidget(subtitle_label(
             "商品和问答都可以单独决定“是否加载”；每项都有真实/测试标签。"
             "真实客户流程只使用「真实 + 已加载 + 已通过」的数据，测试数据只在模拟会话里使用。"
-            "模拟会话不发送、不写库、不调用 LLM，用于验证规则、边界和商品不串。"
+            "模拟会话在独立沙箱真实运行整套工作流（工单/飞书通知/回执），不真实发送、不写主库、不调用 LLM。"
             "编辑问法/答复请到「分类语料库」标签，编辑商品属性请到左侧「商品」页；本页负责加载选择与标签管理。"
         ))
 
@@ -129,7 +129,10 @@ class KnowledgeStudioPage(QWidget):
         g_prod = QGroupBox("商品管理器（勾选 = 加载；可按需选择）")
         gp = QVBoxLayout(g_prod)
         gp.setSpacing(6)
-        gp.addWidget(hint_label("真实标签：平台/导入的真实商品；测试标签：内置样例。加载状态可逐项调整。"))
+        gp.addWidget(hint_label(
+            "真实标签：仅登录账号/平台同步来源的商品可标为真实（source 以 platform_account:/pdd_account:/platform_sync: 开头）；"
+            "示例与模拟商品固定测试标签、模拟平台快照信息。加载状态可逐项调整。"
+        ))
         self.tbl_products = QTableWidget(0, 6)
         self.tbl_products.setHorizontalHeaderLabels(["加载", "标签", "商品", "类别", "状态", "问答(已加载/总数)"])
         self.tbl_products.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -144,6 +147,13 @@ class KnowledgeStudioPage(QWidget):
         self.tbl_products.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
         self.tbl_products.itemChanged.connect(self._on_product_item_changed)
         gp.addWidget(self.tbl_products, 1)
+        self.txt_product_detail = QTextEdit()
+        self.txt_product_detail.setReadOnly(True)
+        self.txt_product_detail.setMinimumHeight(92)
+        self.txt_product_detail.setMaximumHeight(130)
+        self.txt_product_detail.setPlaceholderText("选中商品后显示平台快照信息（商品ID/店铺/价格/库存/销量/SKU/发货）；示例均为测试标签")
+        self.tbl_products.itemSelectionChanged.connect(self._show_product_detail)
+        gp.addWidget(self.txt_product_detail)
         pr = QHBoxLayout()
         pr.setSpacing(6)
         self.btn_prod_load = QPushButton("加载选中")
@@ -282,8 +292,9 @@ class KnowledgeStudioPage(QWidget):
         inp.addWidget(self.btn_sim_clear)
         gs.addLayout(inp)
         gs.addWidget(hint_label(
-            "模拟说明：只读已审核 + 已加载项；选择商品后整段会话绑定该商品，"
-            "文本提到其它商品会触发跨商品边界并转人工，不会引用其它商品问答；不会调用 DeepSeek、不会发消息。"
+            "整套系统模拟：每条消息在独立沙箱里真实运行工作流 v2（策略/仲裁/快通道/RAG/输出校验/"
+            "模拟发送回执/工单/飞书通知 payload/动作日志），不调用 DeepSeek、不真实发消息、不写主库；"
+            "选择商品后整段会话绑定该商品，文本提到其它商品会触发跨商品边界并转人工。"
         ))
         rv.addWidget(g_sim, 1)
         enforce_button_heights(self)
@@ -349,6 +360,44 @@ class KnowledgeStudioPage(QWidget):
         finally:
             self._filling = False
         self._prod_rows = items
+        self._show_product_detail()
+
+    def _show_product_detail(self) -> None:
+        if not hasattr(self, "txt_product_detail"):
+            return
+        rows = list(getattr(self, "_prod_rows", []) or [])
+        row = self.tbl_products.currentRow() if hasattr(self, "tbl_products") else -1
+        if row < 0 or row >= len(rows):
+            self.txt_product_detail.setPlainText(
+                "未选择商品。选择任意商品可查看平台快照；测试样例标题/规格模拟商家后台，但标签固定为测试。"
+            )
+            return
+        p = rows[row] if isinstance(rows[row], dict) else {}
+        attrs = p.get("attributes") if isinstance(p.get("attributes"), dict) else {}
+
+        def av(key: str) -> str:
+            v = attrs.get(key)
+            if isinstance(v, dict):
+                return str(v.get("value") or "—")
+            return str(v or "—")
+
+        src = str(p.get("source") or "")
+        tag = str(p.get("data_origin") or "")
+        if ks.product_can_be_real(p):
+            real_state = "可标真实（登录账号/平台同步来源）"
+        elif tag == "real":
+            real_state = "真实标签（非登录账号来源，建议核查并改回测试）"
+        else:
+            real_state = "固定测试（非登录账号商品，不允许标真实）"
+        lines = [
+            f"商品：{p.get('title') or p.get('product_key') or ''}",
+            f"标签：{ORIGIN_LABEL.get(tag, tag)}｜{real_state}｜source={src}",
+            f"平台商品ID：{av('platform_goods_id')}｜店铺：{av('shop_name')}｜评分：{av('rating')}",
+            f"售价：¥{av('price')}｜拼单价：¥{av('group_price')}｜库存：{av('stock')}｜销量：{av('sold')}",
+            f"SKU/规格：{av('sku_specs')}｜发货：{av('shipping')}",
+            f"摘要：{p.get('summary') or ''}",
+        ]
+        self.txt_product_detail.setPlainText("\n".join(lines))
 
     def _fill_entry_product_filter(self) -> None:
         if not hasattr(self, "cb_qa_product"):
@@ -495,9 +544,18 @@ class KnowledgeStudioPage(QWidget):
         if not ids:
             self._set_status("请先在商品表中选择一行或多行")
             return
+        ok_n = 0
+        errors: list[str] = []
         for pid in ids:
-            ks.set_product_origin(self._store(), pid, origin)
-        self._set_status(f"已将 {len(ids)} 个商品标为「{ORIGIN_LABEL.get(origin, origin)}」")
+            r = ks.set_product_origin(self._store(), pid, origin)
+            if r.get("ok"):
+                ok_n += 1
+            else:
+                errors.append(str(r.get("error") or "更新失败"))
+        msg = f"已将 {ok_n}/{len(ids)} 个商品标为「{ORIGIN_LABEL.get(origin, origin)}」"
+        if errors and ok_n < len(ids):
+            msg += f"；{len(ids) - ok_n} 个被拒绝：{errors[0][:110]}"
+        self._set_status(msg)
         self.refresh_all()
 
     def _batch_entry_origin(self, origin: str) -> None:
@@ -505,9 +563,18 @@ class KnowledgeStudioPage(QWidget):
         if not ids:
             self._set_status("请先在问答表中选择一行或多行")
             return
+        ok_n = 0
+        errors: list[str] = []
         for eid in ids:
-            ks.set_corpus_origin(self._store(), eid, origin)
-        self._set_status(f"已将 {len(ids)} 条问答标为「{ORIGIN_LABEL.get(origin, origin)}」")
+            r = ks.set_corpus_origin(self._store(), eid, origin)
+            if r.get("ok"):
+                ok_n += 1
+            else:
+                errors.append(str(r.get("error") or "更新失败"))
+        msg = f"已将 {ok_n}/{len(ids)} 条问答标为「{ORIGIN_LABEL.get(origin, origin)}」"
+        if errors and ok_n < len(ids):
+            msg += f"；{len(ids) - ok_n} 条被拒绝：{errors[0][:110]}"
+        self._set_status(msg)
         self.refresh_all()
 
     def on_install_samples(self) -> dict[str, Any]:
@@ -553,6 +620,10 @@ class KnowledgeStudioPage(QWidget):
             self._append_transcript("user", str(text or ""))
             self._append_transcript("sys", f"{ACTION_LABEL.get(str(res.get('action') or ''), str(res.get('action') or ''))} · 来源={res.get('source')}")
             self._append_transcript("mall_cs", reply)
+            if res.get("ticket_count"):
+                self._append_transcript("sys", f"沙箱已生成模拟工单 {res.get('ticket_count')} 张（未写入主库）")
+            if res.get("feishu_count"):
+                self._append_transcript("sys", f"沙箱已生成模拟飞书通知 {res.get('feishu_count')} 条（未真实发送）")
         else:
             self._append_transcript("user", str(text or ""))
             self._append_transcript("sys", f"未产生回复：{res.get('error') or res.get('action')}")
@@ -570,7 +641,8 @@ class KnowledgeStudioPage(QWidget):
         fl = res.get("fastlane") if isinstance(res.get("fastlane"), dict) else {}
         lines = [
             f"【结果】action={res.get('action')} / source={res.get('source')} / reply={res.get('reply') or res.get('error') or ''}",
-            f"【数据来源】{ORIGIN_LABEL.get(str(res.get('origin')), res.get('origin'))}；仅加载 approved + loaded=1",
+            f"【数据来源】{ORIGIN_LABEL.get(str(res.get('origin')), res.get('origin'))}；仅加载 approved + loaded=1；"
+            "运行于独立沙箱（主库未写入）",
             f"【商品】pinned={res.get('product_key') or '-'} / title={res.get('product_title') or '-'}",
             f"【识别】identified={bool(det.get('identified'))} product={det.get('product_key') or '-'} "
             f"source={det.get('source') or '-'} ambiguous={bool(det.get('ambiguous'))} "
@@ -595,6 +667,31 @@ class KnowledgeStudioPage(QWidget):
                 f"{str(pb.get('answer') or '')[:90]}"
             )
         lines.append(f"【商品知识注入】{'有（仅当前绑定/识别商品）' if rag.get('product_knowledge') else '无'}")
+        receipt = res.get("receipt") if isinstance(res.get("receipt"), dict) else {}
+        sends = res.get("simulated_send_messages") or []
+        lines.append(
+            f"【模拟发送】sent 回调={len(sends)} 条；真实发送=False；"
+            f"回执 via={receipt.get('via') or '-'} ok={receipt.get('ok')} "
+            f"sandbox_sent={receipt.get('sandbox_sent')} message_id={receipt.get('message_id') or '-'}"
+        )
+        tickets = res.get("tickets") or []
+        lines.append(f"【工单】沙箱 ticket={len(tickets)} 张")
+        for tk in tickets[-3:]:
+            lines.append(
+                f"  - ticket#{tk.get('id')} status={tk.get('status')} scene={tk.get('scene')} "
+                f"source={tk.get('source')} feishu_sent={tk.get('feishu_sent')} "
+                f"reason={str(tk.get('reason') or '')[:120]}"
+            )
+        feishu = res.get("feishu") if isinstance(res.get("feishu"), dict) else {}
+        calls = feishu.get("calls") or []
+        lines.append(f"【飞书通知】simulated={feishu.get('simulated')} 调用={len(calls)} 条；真实发送=False")
+        if calls:
+            lines.append("  payload标题=" + str(calls[-1].get("title") or ""))
+            lines.append("  payload正文=" + str(calls[-1].get("text") or "")[:600].replace("\n", " / "))
+        logs = res.get("action_logs") or []
+        lines.append(f"【动作日志】沙箱 action_log={len(logs)} 条")
+        for a in logs[-8:]:
+            lines.append(f"  - {a.get('stage')}/{a.get('tool')} success={a.get('success')}")
         for t in res.get("trace") or []:
             lines.append("  · " + str(t))
         self.txt_sim_detail.setPlainText("\n".join(lines))

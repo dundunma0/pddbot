@@ -19,6 +19,7 @@ from .category_packs import CATEGORY_PACKS
 SAMPLE_SOURCE = "builtin:test_sample"
 SAMPLE_ORIGIN = "test"
 _CHAT_EXPORT_DIR = "test_samples"
+REAL_ACCOUNT_SOURCE_PREFIXES = ("platform_account:", "pdd_account:", "platform_sync:")
 
 
 def _attr(value: str, evidence: str = "测试样例（非真实商品）") -> dict[str, Any]:
@@ -35,12 +36,42 @@ def _attrs(**kwargs: str) -> dict[str, dict[str, Any]]:
     return {k: _attr(str(v)) for k, v in kwargs.items()}
 
 
+def _platform_meta(**kwargs: str) -> dict[str, dict[str, Any]]:
+    """模拟商家后台/平台商品快照字段。status=reference：仅展示，不注入 LLM 事实。"""
+    return {
+        k: {
+            "value": str(v),
+            "status": "reference",
+            "evidence": "模拟平台商品快照（测试标签；非登录账号实时抓取）",
+            "source_refs": ["builtin:test_sample:platform_snapshot"],
+            "confidence": 0.99,
+        }
+        for k, v in kwargs.items()
+    }
+
+
+def product_can_be_real(item: dict[str, Any] | None) -> bool:
+    """只有登录账号/平台同步来的商品才允许“真实”标签。
+
+    示例数据（source=builtin:test_sample、TEST- 前缀、risk_flags=test_sample）永远不允许；
+    平台账号同步约定 source 以 ``platform_account:`` / ``pdd_account:`` / ``platform_sync:`` 开头。
+    """
+    if not isinstance(item, dict):
+        return False
+    src = str(item.get("source") or "").strip().lower()
+    pk = str(item.get("product_key") or "").strip()
+    flags = [str(x).lower() for x in (item.get("risk_flags") or [])]
+    if src.startswith(SAMPLE_SOURCE) or pk.startswith("TEST-") or "test_sample" in flags:
+        return False
+    return any(src.startswith(pref) for pref in REAL_ACCOUNT_SOURCE_PREFIXES)
+
+
 SAMPLE_PRODUCTS: list[dict[str, Any]] = [
     {
         "product_key": "TEST-HJ-HANYUAN-250",
         "category_key": "花椒",
-        "title": "汉源红花椒 250g（测试）",
-        "aliases": ["汉源红花椒", "汉源花椒", "红花椒测试装"],
+        "title": "汉源红花椒 250g 特级红花椒 香辛料调味",
+        "aliases": ["汉源红花椒", "汉源花椒", "特级红花椒"],
         "keywords": ["汉源", "红花椒", "香辛料", "调味"],
         "summary": "测试农产品样例：四川汉源红花椒，麻香浓郁，适合炒菜、炖肉和火锅调味。",
         "selling_points": ["四川汉源产地", "麻香浓郁", "250g 小袋装"],
@@ -53,15 +84,25 @@ SAMPLE_PRODUCTS: list[dict[str, Any]] = [
             storage="密封后置于阴凉干燥处，避免受潮",
             flavor="麻香浓郁、香气突出",
             package="独立袋装",
-            notes="测试样例，仅用于流程演示；真实商品以平台详情页和包装标签为准",
+            notes="平台页面与包装标签为准",
+        ) | _platform_meta(
+            platform_goods_id="880120250001",
+            shop_name="山野优选测试店（示例）",
+            price="39.9",
+            group_price="29.9",
+            stock="520",
+            sold="1.2万+",
+            sku_specs="250g/袋；500g/2袋",
+            shipping="48小时内发货（模拟）",
+            rating="4.9",
         ),
         "constraints": ["测试数据，不代表真实商品", "未核实的价格、库存、时效、效果不得编造"],
     },
     {
         "product_key": "TEST-HJ-QINGJIAO-200",
         "category_key": "花椒",
-        "title": "青花椒 200g（测试）",
-        "aliases": ["青花椒", "青麻椒", "青花椒测试装"],
+        "title": "青花椒 200g 鲜麻清香 凉拌蘸料专用",
+        "aliases": ["青花椒", "青麻椒", "鲜麻青花椒"],
         "keywords": ["青花椒", "青麻椒", "清麻", "凉拌", "蘸料"],
         "summary": "测试农产品样例：四川雅安青花椒，清香麻味更突出，适合凉拌和蘸料。",
         "selling_points": ["清香麻味", "适合凉拌蘸料", "200g 小袋装"],
@@ -74,15 +115,25 @@ SAMPLE_PRODUCTS: list[dict[str, Any]] = [
             storage="密封后冷藏保存，开封后尽快使用，避免串味",
             flavor="清香麻味突出、适合凉拌蘸料",
             package="独立袋装",
-            notes="测试样例，仅用于流程演示；真实商品以平台详情页和包装标签为准",
+            notes="平台页面与包装标签为准",
+        ) | _platform_meta(
+            platform_goods_id="880120200002",
+            shop_name="山野优选测试店（示例）",
+            price="32.9",
+            group_price="24.9",
+            stock="360",
+            sold="8600+",
+            sku_specs="200g/袋；400g/2袋",
+            shipping="48小时内发货（模拟）",
+            rating="4.8",
         ),
         "constraints": ["测试数据，不代表真实商品", "未核实的价格、库存、时效、效果不得编造"],
     },
     {
         "product_key": "TEST-BREAD-TOAST-400",
         "category_key": "面包",
-        "title": "全麦吐司面包 400g（测试）",
-        "aliases": ["全麦吐司", "全麦面包", "吐司测试装"],
+        "title": "全麦吐司面包 400g 早餐切片 整箱装",
+        "aliases": ["全麦吐司", "全麦面包", "切片吐司"],
         "keywords": ["全麦", "吐司", "早餐", "烘焙"],
         "summary": "测试烘焙样例：全麦吐司面包，400g 袋装，适合早餐和轻食搭配。",
         "selling_points": ["全麦配方", "早餐搭配", "400g 袋装"],
@@ -96,15 +147,25 @@ SAMPLE_PRODUCTS: list[dict[str, Any]] = [
             net_content="400g",
             production_date="以包装标注为准",
             flavor="麦香柔软，适合切片食用",
-            notes="测试样例，仅用于流程演示；真实商品以平台详情页和包装标签为准",
+            notes="平台页面与包装标签为准",
+        ) | _platform_meta(
+            platform_goods_id="880140400003",
+            shop_name="山野优选测试店（示例）",
+            price="19.9",
+            group_price="15.9",
+            stock="210",
+            sold="4300+",
+            sku_specs="400g/袋；800g/2袋",
+            shipping="48小时内发货（模拟）",
+            rating="4.8",
         ),
         "constraints": ["测试数据，不代表真实商品", "过敏原与特殊人群问题需转人工/以包装标签为准"],
     },
     {
         "product_key": "TEST-AIRFRYER-45L",
         "category_key": "电器",
-        "title": "空气炸锅 4.5L（测试）",
-        "aliases": ["空气炸锅", "4.5L炸锅", "空气炸锅测试装"],
+        "title": "家用空气炸锅 4.5L 大容量 无油多功能",
+        "aliases": ["空气炸锅", "4.5L炸锅", "家用空气炸锅"],
         "keywords": ["空气炸锅", "4.5L", "炸篮", "无油"],
         "summary": "测试家电样例：4.5L 家用空气炸锅，适合家庭日常烹饪演示。",
         "selling_points": ["4.5L 容量", "1500W 功率", "不粘涂层炸篮"],
@@ -117,7 +178,17 @@ SAMPLE_PRODUCTS: list[dict[str, Any]] = [
             material="食品接触用不粘涂层炸篮",
             warranty="12 个月（测试政策，具体以购买页面/包装为准）",
             installation="台式摆放，无需安装；使用前阅读说明书",
-            notes="测试样例，仅用于流程演示；真实参数以平台详情页和说明书为准",
+            notes="真实参数以平台详情页和说明书为准",
+        ) | _platform_meta(
+            platform_goods_id="880450045004",
+            shop_name="山野优选测试店（示例）",
+            price="299",
+            group_price="229",
+            stock="88",
+            sold="3200+",
+            sku_specs="4.5L 标准款；4.5L 可视款",
+            shipping="48小时内发货（模拟）",
+            rating="4.9",
         ),
         "constraints": ["测试数据，不代表真实商品", "漏电、冒烟、起火等安全异常必须转人工"],
     },
@@ -183,13 +254,13 @@ SAMPLE_QA: list[dict[str, Any]] = [
         "TEST-HJ-HANYUAN-250", "origin",
         ["汉源红花椒哪里产的", "这个红花椒产地哪里", "汉源花椒是哪里产的"],
         ["产地", "哪里产", "汉源", "四川"],
-        "这款测试商品是四川汉源红花椒，净含量 250g/袋。",
+        "这款是四川汉源红花椒，净含量 250g/袋。",
     ),
     _qa(
         "TEST-HJ-HANYUAN-250", "spec",
         ["汉源红花椒多少克", "红花椒净含量多少", "红花椒是多大规格"],
         ["净含量", "多少克", "规格", "250g"],
-        "汉源红花椒测试装规格为 250g/袋，采用独立袋装。",
+        "汉源红花椒规格为 250g/袋，采用独立袋装。",
     ),
     _qa(
         "TEST-HJ-HANYUAN-250", "flavor",
@@ -209,14 +280,14 @@ SAMPLE_QA: list[dict[str, Any]] = [
         "TEST-HJ-QINGJIAO-200", "origin",
         ["青花椒哪里产的", "这个青麻椒产地哪里", "青花椒是哪里产的"],
         ["产地", "哪里产", "雅安", "青花椒"],
-        "这款测试商品是四川雅安青花椒，净含量 200g/袋。",
+        "这款是四川雅安青花椒，净含量 200g/袋。",
         negative=["汉源红花椒"],
     ),
     _qa(
         "TEST-HJ-QINGJIAO-200", "spec",
         ["青花椒多少克", "青麻椒净含量多少", "青花椒是多大规格"],
         ["净含量", "多少克", "规格", "200g", "青花椒"],
-        "青花椒测试装规格为 200g/袋，适合凉拌和蘸料。",
+        "青花椒规格为 200g/袋，适合凉拌和蘸料。",
         negative=["汉源红花椒"],
     ),
     _qa(
@@ -237,7 +308,7 @@ SAMPLE_QA: list[dict[str, Any]] = [
         "TEST-BREAD-TOAST-400", "ingredients",
         ["全麦吐司配料有哪些", "这个全麦面包配料表是什么", "全麦面包用了什么配料"],
         ["配料", "配料表", "全麦粉", "吐司"],
-        "全麦吐司 400g 的测试配料为全麦粉、水、酵母、食用盐；真实配料请以包装标签为准。",
+        "全麦吐司 400g 的配料为全麦粉、水、酵母、食用盐；实际配料请以包装标签为准。",
     ),
     _qa(
         "TEST-BREAD-TOAST-400", "shelf_life",
@@ -262,13 +333,13 @@ SAMPLE_QA: list[dict[str, Any]] = [
         "TEST-AIRFRYER-45L", "power",
         ["空气炸锅功率多大", "这个空气炸锅多少瓦", "空气炸锅耗电吗"],
         ["功率", "多少瓦", "1500W", "空气炸锅"],
-        "空气炸锅 4.5L（测试）额定功率为 1500W，电压 220V~。",
+        "空气炸锅 4.5L 额定功率为 1500W，电压 220V~。",
     ),
     _qa(
         "TEST-AIRFRYER-45L", "spec",
         ["空气炸锅容量多大", "这个空气炸锅是几升", "空气炸锅规格多少"],
         ["容量", "4.5L", "几升", "规格", "空气炸锅"],
-        "空气炸锅 4.5L（测试）容量为 4.5L，采用台式摆放。",
+        "空气炸锅 4.5L 容量为 4.5L，采用台式摆放。",
     ),
     _qa(
         "TEST-AIRFRYER-45L", "material",
@@ -280,7 +351,7 @@ SAMPLE_QA: list[dict[str, Any]] = [
         "TEST-AIRFRYER-45L", "warranty",
         ["空气炸锅保修多久", "这个炸锅质保多久", "空气炸锅保修期多久"],
         ["保修", "质保", "保修期", "空气炸锅"],
-        "空气炸锅 4.5L（测试）示例保修期为 12 个月，具体以购买页面和包装政策为准。",
+        "空气炸锅 4.5L 保修期为 12 个月，具体以购买页面和包装政策为准。",
     ),
 ]
 
@@ -295,7 +366,7 @@ SAMPLE_CHATS: list[dict[str, Any]] = [
             {"role": "user", "content": "汉源红花椒怎么保存？"},
             {"role": "mall_cs", "content": "汉源红花椒 250g 建议密封后放在阴凉干燥处，避免受潮；开封后请尽快食用。"},
             {"role": "user", "content": "汉源红花椒哪里产的，多少克？"},
-            {"role": "mall_cs", "content": "这款测试商品是四川汉源红花椒，净含量 250g/袋。"},
+            {"role": "mall_cs", "content": "这款是四川汉源红花椒，净含量 250g/袋。"},
             {"role": "user", "content": "青花椒怎么保存？"},
             {"role": "mall_cs", "content": "[边界模拟] 当前绑定汉源红花椒，不引用青花椒的保存问答；应澄清或转人工。"},
         ],
@@ -309,7 +380,7 @@ SAMPLE_CHATS: list[dict[str, Any]] = [
             {"role": "user", "content": "青花椒怎么保存？"},
             {"role": "mall_cs", "content": "青花椒 200g 建议密封后冷藏保存，开封后尽快使用，避免串味。"},
             {"role": "user", "content": "青花椒多少克？"},
-            {"role": "mall_cs", "content": "青花椒测试装规格为 200g/袋，适合凉拌和蘸料。"},
+            {"role": "mall_cs", "content": "青花椒规格为 200g/袋，适合凉拌和蘸料。"},
             {"role": "user", "content": "汉源红花椒 250g 麻度怎么样？"},
             {"role": "mall_cs", "content": "[边界模拟] 当前绑定青花椒，不引用汉源红花椒的问答；应澄清或转人工。"},
         ],
@@ -323,7 +394,7 @@ SAMPLE_CHATS: list[dict[str, Any]] = [
             {"role": "user", "content": "全麦吐司怎么保存？"},
             {"role": "mall_cs", "content": "全麦吐司 400g 建议常温阴凉干燥处密封保存，避免阳光直射；开封后尽快食用。"},
             {"role": "user", "content": "全麦吐司配料有哪些？"},
-            {"role": "mall_cs", "content": "全麦吐司 400g 的测试配料为全麦粉、水、酵母、食用盐；真实配料请以包装标签为准。"},
+            {"role": "mall_cs", "content": "全麦吐司 400g 的配料为全麦粉、水、酵母、食用盐；实际配料请以包装标签为准。"},
             {"role": "user", "content": "全麦吐司保质期多久？"},
             {"role": "mall_cs", "content": "全麦吐司 400g 未开封保质期为 7 天（常温）；生产日期以包装标注为准。"},
             {"role": "user", "content": "面包过敏原是什么？"},
@@ -337,9 +408,9 @@ SAMPLE_CHATS: list[dict[str, Any]] = [
         "origin": "test",
         "messages": [
             {"role": "user", "content": "空气炸锅功率多大？"},
-            {"role": "mall_cs", "content": "空气炸锅 4.5L（测试）额定功率为 1500W，电压 220V~。"},
+            {"role": "mall_cs", "content": "空气炸锅 4.5L 额定功率为 1500W，电压 220V~。"},
             {"role": "user", "content": "空气炸锅容量多大？"},
-            {"role": "mall_cs", "content": "空气炸锅 4.5L（测试）容量为 4.5L，采用台式摆放。"},
+            {"role": "mall_cs", "content": "空气炸锅 4.5L 容量为 4.5L，采用台式摆放。"},
             {"role": "user", "content": "空气炸锅炸篮什么材质？"},
             {"role": "mall_cs", "content": "空气炸锅炸篮为食品接触用不粘涂层材质；使用和清洗请以说明书为准。"},
             {"role": "user", "content": "我要退款。"},

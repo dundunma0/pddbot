@@ -385,6 +385,7 @@ def adjudicate_boundary(
                 msg, str(ctx.get("goods_id") or ""), str(ctx.get("sku_id") or ""),
                 store=s, order=order, max_items=3, max_chars=900,
                 origin=origin, loaded_only=loaded_only, bound_product_key=bound_product_key,
+                strict_intent=True,
             )
             product_block = str(_kb.get("product_knowledge") or "") + (
                 "\n" + str(_kb.get("context") or "")[:600] if _kb.get("context") else ""

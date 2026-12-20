@@ -18,6 +18,10 @@ ATTR_LABELS: dict[str, str] = {
     "model": "型号", "power": "功率", "voltage": "电压", "dimensions": "尺寸",
     "energy_efficiency": "能效", "warranty": "保修", "installation": "安装",
     "certification": "认证", "compatibility": "适配", "max_load": "承重",
+    # 平台商品快照/模拟页（只读展示，不注入为客服承诺）
+    "platform_goods_id": "平台商品ID", "shop_name": "店铺", "price": "售价(元)",
+    "group_price": "拼单价(元)", "stock": "库存", "sold": "销量", "sku_specs": "SKU/规格",
+    "shipping": "发货", "rating": "评分",
     # legacy 数字卡券（可选插件）
     "deliver_method": "发货方式", "pan_type": "网盘类型", "format": "文件格式",
     "subtitle": "字幕", "language": "语言", "contents": "内容目录", "version": "版本",

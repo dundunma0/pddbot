@@ -39,6 +39,39 @@ class TestSampleAndSimulator(KnowledgeTestCase):
         self.assertEqual(r2["entries_updated"], 17)
         self.assertEqual(len(ks.list_sample_chats()), 4)
 
+    def test_realistic_pdd_snapshot_but_fixed_test_tag(self):
+        a = self.prods[0]
+        # 模拟平台商品信息：真实-looking 的标题/价格/库存/销量/店铺/商品ID，但标签仍是 test
+        self.assertNotIn("（测试）", a["title"])
+        attr = a["attributes"]
+        for key in ("platform_goods_id", "shop_name", "price", "stock", "sold", "sku_specs"):
+            self.assertTrue(str(attr.get(key, {}).get("value") or ""), (key, a))
+        self.assertEqual(attr["platform_goods_id"]["status"], "reference")
+        self.assertEqual(a["data_origin"], "test")
+        self.assertEqual(a["source"], "builtin:test_sample")
+        self.assertFalse(ks.product_can_be_real(a))
+
+        # 示例/模拟商品和问答都不允许改成真实标签
+        r = ks.set_product_origin(self.store, a["id"], "real")
+        self.assertFalse(r["ok"])
+        self.assertIn("只有登录账号", r["error"])
+        self.assertEqual(ks.list_products(self.store, origin="test")["items"][0]["data_origin"], "test")
+        e = self.entries[0]
+        re = ks.set_corpus_origin(self.store, e["id"], "real")
+        self.assertFalse(re["ok"])
+        self.assertIn("固定为测试", re["error"])
+
+        # 只有登录账号/平台同步来源（platform_account:...）的商品才允许标为真实
+        pid, _ = self.store.insert_product_profile({
+            "product_key": "880120250099", "category_key": "花椒",
+            "title": "账号同步测试商品", "status": "approved", "source": "platform_account:shop_001",
+            "data_origin": "test", "loaded": True,
+        })
+        ok = ks.set_product_origin(self.store, pid, "real")
+        self.assertTrue(ok["ok"], ok)
+        self.assertEqual(ok["item"]["data_origin"], "real")
+        self.assertTrue(ks.product_can_be_real(ok["item"]))
+
     def test_real_and_test_origins_are_isolated(self):
         # 测试来源能检索测试样本
         ctx_test = ks.build_corpus_context(
@@ -78,9 +111,9 @@ class TestSampleAndSimulator(KnowledgeTestCase):
             "汉源红花椒怎么保存", store=self.store, origin="test",
             product_key="TEST-HJ-HANYUAN-250",
         )
-        self.assertEqual(out2["action"], "clarify")
-        self.assertEqual(out2["source"], "no_match")
-        self.assertNotIn("阴凉干燥处", out2.get("reply") or "")
+        self.assertIn(out2["action"], ("handoff", "clarify"))
+        self.assertNotIn(out2["source"], ("fastlane", "corpus"))
+        self.assertNotIn("麻香浓郁", out2.get("reply") or "")
         # 同商品其它意图的条目不能被拿来硬答“保存”
         self.assertFalse(any(i.get("intent_key") == "flavor" for i in out2["rag"]["items"]))
         ks.set_corpus_loaded(self.store, eid, True)
@@ -104,6 +137,9 @@ class TestSampleAndSimulator(KnowledgeTestCase):
         self.assertNotIn("冷藏", out.get("reply") or "")
         self.assertEqual(out["mismatch"]["bound_product_key"], "TEST-HJ-HANYUAN-250")
         self.assertIn("TEST-HJ-QINGJIAO-200", out["mismatch"]["mentioned_product_keys"])
+        self.assertTrue(out["tickets"])
+        self.assertTrue(out["feishu"]["sent"])
+        self.assertIn("跨商品边界", out["tickets"][0]["reason"])
 
         # 绑定 B 才回答 B
         out_b = ks.simulate_message(
@@ -112,6 +148,13 @@ class TestSampleAndSimulator(KnowledgeTestCase):
         )
         self.assertEqual(out_b["action"], "reply")
         self.assertIn("冷藏", out_b["reply"])
+        self.assertTrue(out_b["receipt"] and out_b["receipt"].get("simulated") is True)
+        self.assertTrue(out_b["receipt"].get("sandbox_sent"))
+        self.assertFalse(out_b["receipt"].get("sent"))
+        self.assertTrue(out_b["would_send"])
+        self.assertFalse(out_b["sent"])
+        self.assertFalse(out_b["feishu"]["calls"])
+        self.assertEqual(out_b["tickets"], [])
 
         # 未绑定时的文本识别只能在该商品自己的条目里召回
         out_auto = ks.simulate_message("青花椒怎么保存", store=self.store, origin="test")
@@ -145,6 +188,24 @@ class TestSampleAndSimulator(KnowledgeTestCase):
         self.assertEqual(out["source"], "policy")
         self.assertIn("refund_return_exchange", " ".join(out["policy"]["matched_rules"]))
         self.assertEqual(out["rag"]["items"], [])
+        # 真实工作流沙箱必须产出工单、飞书 payload、模拟发送/回执与动作日志
+        self.assertTrue(out["would_send"])
+        self.assertFalse(out["sent"])
+        self.assertTrue(out["simulated_send_messages"])
+        self.assertTrue(out["feishu"]["simulated"])
+        self.assertTrue(out["feishu"]["sent"])
+        self.assertTrue(out["feishu"]["calls"])
+        self.assertIn("转人工工单", out["feishu"]["calls"][0]["title"])
+        self.assertIn("退款", out["feishu"]["calls"][0]["text"])
+        self.assertTrue(out["tickets"])
+        t0 = out["tickets"][0]
+        self.assertEqual(t0["status"], "open")
+        self.assertEqual(t0["scene"], "aftersale")
+        self.assertTrue(t0["feishu_sent"])
+        self.assertIn("退款", str(t0["payload"]))
+        tools = {a["tool"] for a in out["action_logs"]}
+        self.assertIn("handoff", tools)
+        self.assertIn("receipt", tools)
         after_action = self.store._query("SELECT COUNT(*) AS n FROM action_log")[0]["n"]
         after_chat = self.store._query("SELECT COUNT(*) AS n FROM chat_message")[0]["n"]
         self.assertEqual(after_action, before_action, "模拟会话不应写 action_log")
