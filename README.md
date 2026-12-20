@@ -4,12 +4,13 @@
 
 > **完整使用说明、目录结构、探查脚本与注意事项**见 **[`md/README.md`](md/README.md)**。本页为访客快速入口。
 
-## 最新版本（v2.0.0）
+## 最新版本（v2.0.1）
 
 - **Windows 单文件版**：[Releases](https://github.com/dundunma0/pddbot/releases/latest) 下载 `pddbot.exe`
   （约 96.6 MB，无需安装 Python；需要系统 Chrome）。
-- **本次更新**：多品类通用工作流、知识库/语料/边界规则审核闭环、LLM 动态边界、测试模式门禁、
-  知识库页固定“导出聊天记录”入口（0 条也生成报告反馈）。
+- **本次更新**：修复切换到首页/探测工作台时弹出 `tasklist.exe` 黑色命令窗的问题（子进程统一
+  `CREATE_NO_WINDOW`）；保留 v2.0.0 的多品类通用工作流、知识库/语料/边界规则审核闭环、
+  LLM 动态边界、测试模式门禁与知识库页固定“导出聊天记录”入口。
 - 详细变更见 [`CHANGELOG.md`](CHANGELOG.md)。
 
 ---

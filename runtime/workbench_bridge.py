@@ -17,9 +17,10 @@ from __future__ import annotations
 
 import os
 import re
-import subprocess
 from pathlib import Path
 from typing import Any
+
+from core import subproc as subproc_mod
 
 WORKBENCH_EXE_CANDIDATES: tuple[str, ...] = (
     r"C:\Program Files (x86)\pinduoduo\PddWorkbench.exe",
@@ -88,9 +89,8 @@ def _detect_running(process_check: bool = True) -> bool | None:
     if os.name != "nt":
         return None
     try:
-        r = subprocess.run(
+        r = subproc_mod.run_hidden(
             ["tasklist", "/FI", f"IMAGENAME eq {PROCESS_NAME}", "/FO", "CSV", "/NH"],
-            capture_output=True,
             timeout=5,
             check=False,
         )

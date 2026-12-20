@@ -4,7 +4,12 @@
 带应用图标）。目标：把「源码双击 `start.bat` / `uv run python -m gui.app`」变成「双击一个 exe」，
 同时保证**数据库、日志、登录态、raw_chats、.env 等可变数据永远落在可持久目录，不写进 onefile 的临时解包目录**。
 
-> **增量重建（2026-12-20 11:34:32，聊天记录固定导出入口）**：新增 `knowledge/chat_export.py`
+> **增量重建（2026-12-20 11:58:13，修复首页 tasklist 控制台弹窗）**：新增 `core/subproc.py`
+> （`CREATE_NO_WINDOW` 隐藏子进程），`runtime/workbench_bridge.py` 与 `knowledge/workbench.py`
+> 的只读进程探测统一走 `run_hidden`；新增 4 个隐藏子进程测试，runtime 回归 13/13。
+> 新 EXE `101,257,981` bytes，sha256 `2a140f2e24bab7a8800dbb6c9b26fb9707c20bd5746520c239ffa0e9f4c769a0`。
+>
+> **上一增量（2026-12-20 11:34:32，聊天记录固定导出入口）**：新增 `knowledge/chat_export.py`
 > + `knowledge/service.py::export_chat_records` + 知识库页「导出聊天记录」按钮。固定入口自动探测
 > pddbot `chat_message`、WBChat 明文 `-mmbak` 备份/明文 SQLite（不读取、不解密 SQLCipher 加密库），
 > 0 条也生成 `chat_exports/<stamp>/messages.jsonl` + `report.json` 并在界面反馈；有记录自动走既有

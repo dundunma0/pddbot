@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.0.1 — 2026-12-20
+
+### 修复
+
+- **修复首页/工作台探测弹出黑色命令框**：从 `home` 页或知识库页触发 `tasklist` 只读进程探测时，
+  Windows windowed EXE 会短暂显示 `C:\WINDOWS\SYSTEM32\tasklist.exe` 控制台窗口。
+  新增 `core/subproc.py` 统一使用 `CREATE_NO_WINDOW` 启动探测子进程，并让
+  `runtime/workbench_bridge.py`、`knowledge/workbench.py` 使用该辅助函数。
+- 新增 `tests/runtime/test_hidden_subprocess.py`（4 项），并复跑 `tests/runtime/test_targets.py` 13/13。
+- EXE 重新构建并验证启动时无控制台弹窗；其余功能与 v2.0.0 相同。
+
 ## v2.0.0 — 2026-12-20
 
 首个公开的 v2 发行版：通用客服工作流内核 + 多品类知识库 + Windows 单文件 EXE。
@@ -33,4 +44,3 @@
   自动导出取决于是否已有工作台明文备份或导出文件。
 - 真实平台页面（网页端/客户端）DOM 交互范围受页面版本和登录态影响；新版本可能需调整选择器。
 - 自动回复可能受平台规则限制，使用前请确认自有店铺和合规要求；建议先用测试模式/干跑验证。
-

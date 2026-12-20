@@ -18,9 +18,10 @@ from __future__ import annotations
 
 import os
 import re
-import subprocess
 from pathlib import Path
 from typing import Any, Iterable
+
+from core import subproc as subproc_mod
 
 # ---------- Captain 已勘察的本机事实（默认路径，仅探测存在性） ----------
 WORKBENCH_EXE_CANDIDATES: tuple[str, ...] = (
@@ -137,9 +138,8 @@ def _detect_running(process_probe: Any = None) -> bool | None:
     if os.name != "nt":
         return None
     try:
-        r = subprocess.run(
+        r = subproc_mod.run_hidden(
             ["tasklist", "/FI", "IMAGENAME eq PddWorkbench.exe", "/FO", "CSV", "/NH"],
-            capture_output=True,
             timeout=5,
             check=False,
         )
